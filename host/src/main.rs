@@ -1,3 +1,4 @@
+use bredvid_host::discovery;
 use bredvid_host::display;
 use bredvid_host::ffmpeg::{Encoder, Ffmpeg, Settings, Source};
 use bredvid_host::flv::{FlvReader, Packet};
@@ -140,6 +141,7 @@ fn main() {
         args.port
     );
     usb::watch(args.port);
+    discovery::listen(args.port);
     let args: &'static Args = Box::leak(Box::new(args));
     // One client at a time: a new connection takes over from the current one.
     let mut current: Option<(TcpStream, thread::JoinHandle<()>)> = None;

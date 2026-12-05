@@ -5,6 +5,8 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -15,6 +17,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONObject
@@ -28,10 +31,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     private lateinit var status: TextView
     private lateinit var video: SurfaceView
     private lateinit var stats: TextView
+    private lateinit var pcsLabel: TextView
+    private lateinit var pcs: LinearLayout
 
     /** Where to stream to while the stream view is up; survives the surface being recreated. */
     private var target: Pair<String, Int>? = null
     private var client: StreamClient? = null
+    /** The client being replaced while switching streams (Wi-Fi to USB). */
+    private var switchingFrom: StreamClient? = null
+
+    private var resumed = false
+    /**
+     * Until when (elapsedRealtime) a scan that finds exactly one PC connects by
+     * itself. Set when the app comes to the front on the form and when a running
+     * stream drops; cleared once anything connects or the user backs out of a stream.
+     */
+    private var autoConnectUntil = 0L
+    /** When the current stream's first STREAM_START arrived (elapsedRealtime), 0 if not yet. */
+    private var streamingSince = 0L
+    @Volatile private var scanning = false
+    private var scanner: Thread? = null
+    private var shown: List<FoundPc> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,6 +66,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         status = findViewById(R.id.status)
         video = findViewById(R.id.video)
         stats = findViewById(R.id.stats)
+        pcsLabel = findViewById(R.id.pcs_label)
+        pcs = findViewById(R.id.pcs)
 
         hostField.setText(getPreferences(MODE_PRIVATE).getString("host", "127.0.0.1"))
         hostField.setOnEditorActionListener { _, _, _ -> connect(); true }
@@ -60,6 +82,71 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
             }
         }
         handleLaunch(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        if (target == null) {
+            autoConnectUntil = SystemClock.elapsedRealtime() + AUTO_CONNECT_WINDOW_MS
+            startScanning()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        resumed = false
+        stopScanning()
+    }
+
+    /** Looks for PCs every couple of seconds while the form is showing. */
+    private fun startScanning() {
+        if (scanner != null || !resumed) return
+        scanning = true
+        scanner = Thread({
+            while (scanning) {
+                val found = try {
+                    Discovery.scan()
+                } catch (e: Exception) {
+                    // Discovery must never take the app down; the IP field still works.
+                    Log.w(TAG, "discovery failed", e)
+                    emptyList()
+                }
+                runOnUiThread { showFound(found) }
+                try {
+                    Thread.sleep(SCAN_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "bredvid-discovery").also { it.start() }
+    }
+
+    private fun stopScanning() {
+        scanning = false
+        scanner?.interrupt()
+        scanner = null
+    }
+
+    private fun showFound(found: List<FoundPc>) {
+        if (target != null || scanner == null) return
+        val autoConnect = SystemClock.elapsedRealtime() < autoConnectUntil
+        if (autoConnect) Log.i(TAG, "scan found ${found.size} PC(s) while auto-connecting")
+        if (found.size == 1 && autoConnect) {
+            connectTo(found[0].target)
+            return
+        }
+        if (found == shown) return
+        shown = found
+        pcsLabel.setText(if (found.isEmpty()) R.string.pcs_searching else R.string.pcs_found)
+        pcs.removeAllViews()
+        for (pc in found) {
+            pcs.addView(Button(this).apply {
+                text = getString(R.string.pc_entry, pc.name, pc.address)
+                isAllCaps = false
+                setOnClickListener { connectTo(pc.target) }
+            })
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -94,13 +181,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         val host = address.substringBeforeLast(':', address)
         val port = address.substringAfterLast(':', "").toIntOrNull() ?: StreamClient.DEFAULT_PORT
         if (target == host to port && client != null) return
-        client?.stop()
+        Log.i(TAG, "connecting to $host:$port")
+        stopScanning()
+        autoConnectUntil = 0
+        streamingSince = 0
+        val old = client
         client = null
         target = host to port
         status.text = ""
         form.visibility = View.GONE
         hideSystemBars(true)
-        if (video.visibility == View.VISIBLE && video.holder.surface.isValid) {
+        if (old != null) {
+            // Its decoder still owns the surface; start the new one once it has let go (onClosed).
+            switchingFrom = old
+            old.stop()
+        } else if (video.visibility == View.VISIBLE && video.holder.surface.isValid) {
             startClient(video.holder)
         } else {
             video.visibility = View.VISIBLE // surfaceCreated starts the client
@@ -108,7 +203,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     }
 
     private fun disconnect(error: String?) {
+        if (error != null) Log.w(TAG, "disconnected: $error")
         target = null
+        streamingSince = 0
         client?.stop()
         client = null
         video.visibility = View.GONE
@@ -119,6 +216,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         form.visibility = View.VISIBLE
         status.text = error ?: ""
         hideSystemBars(false)
+        startScanning()
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) = startClient(holder)
@@ -144,7 +242,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     }
 
     override fun onStreamStart(client: StreamClient, width: Int, height: Int) = runOnUiThread {
-        if (client === this.client) fitVideo(width, height)
+        if (client === this.client) {
+            streamingSince = SystemClock.elapsedRealtime()
+            fitVideo(width, height)
+        }
     }
 
     override fun onStats(client: StreamClient, text: String) = runOnUiThread {
@@ -152,7 +253,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     }
 
     override fun onClosed(client: StreamClient, error: String?) = runOnUiThread {
-        if (client === this.client) disconnect(error ?: "Disconnected")
+        if (client === switchingFrom) {
+            switchingFrom = null
+            if (target != null && this.client == null && video.holder.surface.isValid) startClient(video.holder)
+        } else if (client === this.client) {
+            // A stream that ran for a while and then dropped (USB pulled, PC restarted):
+            // look for the PC again and reconnect, over Wi-Fi if the cable is gone.
+            // A connection that fails straight away doesn't, so it can't loop.
+            val now = SystemClock.elapsedRealtime()
+            val wasStreaming = streamingSince > 0 && now - streamingSince > REARM_AFTER_MS
+            Log.i(TAG, "stream closed (${if (streamingSince > 0) now - streamingSince else -1} ms in), reconnect: $wasStreaming")
+            disconnect(error ?: "Disconnected")
+            if (wasStreaming) autoConnectUntil = now + AUTO_CONNECT_WINDOW_MS
+        }
     }
 
     /** Letterboxes the video if the PC display's aspect differs from the screen's. */
@@ -176,5 +289,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     companion object {
         /** Set by the PC's USB watcher (host/src/usb.rs) when it opens the app. */
         const val EXTRA_HOST = "fyi.jocke.bredvid.HOST"
+        private const val SCAN_INTERVAL_MS = 2000L
+        /** A few scans' worth, so one lost reply right at launch doesn't cost the auto-connect. */
+        private const val AUTO_CONNECT_WINDOW_MS = 8000L
+        /** How long a stream must have run before a drop triggers reconnecting. */
+        private const val REARM_AFTER_MS = 5000L
+        private const val TAG = "Bredvid"
     }
 }

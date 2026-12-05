@@ -3,4 +3,7 @@
     <string name="app_name">Bredvid</string>
     <string name="host_hint">PC address (127.0.0.1 over USB)</string>
     <string name="connect">Connect</string>
+    <string name="pcs_searching">Looking for PCs on this network…</string>
+    <string name="pcs_found">PCs on this network</string>
+    <string name="pc_entry">%1$s  ·  %2$s</string>
 </resources>

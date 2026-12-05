@@ -41,7 +41,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 - **USB:** turn on USB debugging on the tablet and have adb on the PC (`winget install Google.PlatformTools`). With the host running, plugging the tablet in opens Bredvid and connects over the cable on its own; the first time, allow USB debugging for the PC on the tablet's screen. If the tablet was streaming over Wi-Fi, it switches to USB. (By hand: `adb reverse tcp:7373 tcp:7373`, then connect to `127.0.0.1`.)
-- **Wi-Fi:** connect to the PC's IP address.
+- **Wi-Fi:** with the host running on a PC in the same network, the app lists that PC and connects to it on launch if it's the only one. You can also type the PC's IP address.
 
 Tap the picture to show fps, bitrate and decode time. The host only sends frames when the screen changes, so fps drops when nothing moves. Back disconnects.
 

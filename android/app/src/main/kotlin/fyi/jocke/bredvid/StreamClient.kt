@@ -14,6 +14,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
@@ -70,6 +71,8 @@ class StreamClient(
                 socket = s
                 s.tcpNoDelay = true
                 s.connect(InetSocketAddress(host, port), 3000)
+                // Generous until the stream starts: a takeover on the PC can take a few seconds.
+                s.soTimeout = HANDSHAKE_TIMEOUT_MS
                 val input = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))
                 val payload = hello.toString().toByteArray()
                 s.getOutputStream().apply {
@@ -86,6 +89,9 @@ class StreamClient(
                             val json = JSONObject(String(readFully(input, len), 0, len))
                             val (w, h) = json.getInt("width") to json.getInt("height")
                             startDecoder(w, h)
+                            // The PC sends a frame at least every second, even on a still screen, so
+                            // silence means the link is dead without a close (e.g. USB pulled).
+                            s.soTimeout = STALL_TIMEOUT_MS
                             listener.onStreamStart(this, w, h)
                         }
                         CODEC_CONFIG -> queue(input, len, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
@@ -105,6 +111,7 @@ class StreamClient(
             if (running) {
                 error = codecError ?: when (e) {
                     is EOFException -> "The PC closed the connection"
+                    is SocketTimeoutException -> "The connection stalled"
                     else -> e.message ?: e.javaClass.simpleName
                 }
             }
@@ -175,7 +182,11 @@ class StreamClient(
                 decodeNanos.addAndGet(SystemClock.elapsedRealtimeNanos() - it)
             }
             rendered.incrementAndGet()
-            codec.releaseOutputBuffer(index, true)
+            try {
+                codec.releaseOutputBuffer(index, true)
+            } catch (_: IllegalStateException) {
+                // stop() released the codec on the network thread while this callback was queued.
+            }
         }
 
         override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
@@ -225,6 +236,8 @@ class StreamClient(
         const val PROTO_VERSION = 1
         const val DEFAULT_PORT = 7373
         private const val MAX_MESSAGE = 32 shl 20
+        private const val HANDSHAKE_TIMEOUT_MS = 10_000
+        private const val STALL_TIMEOUT_MS = 3_000
         private const val HELLO: Byte = 1
         private const val STREAM_START = 2
         private const val CODEC_CONFIG = 3

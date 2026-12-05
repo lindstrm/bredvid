@@ -1,4 +1,5 @@
 pub mod cursor;
+pub mod discovery;
 pub mod display;
 pub mod ffmpeg;
 pub mod flv;
