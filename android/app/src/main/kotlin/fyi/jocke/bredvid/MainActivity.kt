@@ -2,6 +2,7 @@ package fyi.jocke.bredvid
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceHolder
@@ -58,6 +59,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
                 if (target != null) disconnect(null) else finish()
             }
         }
+        handleLaunch(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLaunch(intent)
+    }
+
+    /** The PC opens the app over USB with the address to use through the cable. */
+    private fun handleLaunch(intent: Intent?) {
+        val address = intent?.getStringExtra(EXTRA_HOST) ?: return
+        intent.removeExtra(EXTRA_HOST)
+        connectTo(address)
     }
 
     // Android 12 and older (the Tab S6) still deliver back here.
@@ -70,15 +84,27 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     private fun connect() {
         val text = hostField.text.toString().trim()
         if (text.isEmpty()) return
-        val host = text.substringBeforeLast(':', text)
-        val port = text.substringAfterLast(':', "").toIntOrNull() ?: StreamClient.DEFAULT_PORT
         getPreferences(MODE_PRIVATE).edit().putString("host", text).apply()
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(hostField.windowToken, 0)
+        connectTo(text)
+    }
+
+    /** Streams from `host[:port]`, switching over if already streaming from somewhere else. */
+    private fun connectTo(address: String) {
+        val host = address.substringBeforeLast(':', address)
+        val port = address.substringAfterLast(':', "").toIntOrNull() ?: StreamClient.DEFAULT_PORT
+        if (target == host to port && client != null) return
+        client?.stop()
+        client = null
         target = host to port
         status.text = ""
         form.visibility = View.GONE
-        video.visibility = View.VISIBLE // surfaceCreated starts the client
         hideSystemBars(true)
+        if (video.visibility == View.VISIBLE && video.holder.surface.isValid) {
+            startClient(video.holder)
+        } else {
+            video.visibility = View.VISIBLE // surfaceCreated starts the client
+        }
     }
 
     private fun disconnect(error: String?) {
@@ -95,7 +121,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         hideSystemBars(false)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
+    override fun surfaceCreated(holder: SurfaceHolder) = startClient(holder)
+
+    private fun startClient(holder: SurfaceHolder) {
         val (host, port) = target ?: return
         val bounds = windowManager.maximumWindowMetrics.bounds
         val hello = JSONObject()
@@ -143,5 +171,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         } else {
             controller.show(WindowInsets.Type.systemBars())
         }
+    }
+
+    companion object {
+        /** Set by the PC's USB watcher (host/src/usb.rs) when it opens the app. */
+        const val EXTRA_HOST = "fyi.jocke.bredvid.HOST"
     }
 }

@@ -2,6 +2,7 @@ use bredvid_host::display;
 use bredvid_host::ffmpeg::{Encoder, Ffmpeg, Settings, Source};
 use bredvid_host::flv::{FlvReader, Packet};
 use bredvid_host::protocol::{self, Hello, PROTO_VERSION, StreamStart};
+use bredvid_host::usb;
 use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -123,7 +124,14 @@ fn main() {
         return;
     }
     let listener = TcpListener::bind(("0.0.0.0", args.port)).unwrap_or_else(|e| {
-        eprintln!("can't listen on port {}: {e}", args.port);
+        if e.kind() == io::ErrorKind::AddrInUse {
+            eprintln!(
+                "port {} is already in use; is another bredvid-host still running? Close it, or pick another port with --port",
+                args.port
+            );
+        } else {
+            eprintln!("can't listen on port {}: {e}", args.port);
+        }
         exit(1);
     });
     println!(
@@ -131,6 +139,7 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         args.port
     );
+    usb::watch(args.port);
     let args: &'static Args = Box::leak(Box::new(args));
     // One client at a time: a new connection takes over from the current one.
     let mut current: Option<(TcpStream, thread::JoinHandle<()>)> = None;
