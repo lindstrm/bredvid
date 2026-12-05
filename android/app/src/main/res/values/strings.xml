@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bredvid</string>
+    <string name="host_hint">PC address (127.0.0.1 over USB)</string>
+    <string name="connect">Connect</string>
+</resources>
