@@ -1,6 +1,6 @@
-//! The no-ffmpeg Windows pipeline: Desktop Duplication (or, with
-//! `--capture idd`, Bredvid's display driver) -> NV12 on the GPU -> the GPU's
-//! H.264 encoder, all in one thread of this process.
+//! The no-ffmpeg Windows pipeline: Bredvid's display driver (or, with
+//! `--output`, Desktop Duplication of an existing display) -> NV12 on the
+//! GPU -> the GPU's H.264 encoder, all in one thread of this process.
 
 use crate::capture::{Capture, Context, Gpu};
 use crate::flv::Packet;
@@ -26,15 +26,10 @@ const IDLE_REFRESH: Duration = Duration::from_secs(1);
 
 /// Where frames come from.
 pub enum Input {
-    /// A display through Desktop Duplication.
-    Desktop {
-        adapter: u32,
-        output: u32,
-        /// `display::Output::id`, to find the display again after a driver reload.
-        display_id: String,
-    },
-    /// The session's own monitor of Bredvid's display driver (`--capture idd`);
-    /// removed when the pipeline stops.
+    /// An existing display through Desktop Duplication (`--output`).
+    Desktop { adapter: u32, output: u32 },
+    /// The session's own monitor of Bredvid's display driver; removed when
+    /// the pipeline stops.
     Driver(Monitor),
 }
 
@@ -141,11 +136,7 @@ fn run(
     on_started: OnStarted,
 ) -> Result<(), String> {
     let mut capture: Box<dyn Frames> = match config.input {
-        Input::Desktop {
-            adapter,
-            output,
-            display_id,
-        } => Box::new(Capture::new(adapter, output, config.fps, &display_id)?),
+        Input::Desktop { adapter, output } => Box::new(Capture::new(adapter, output, config.fps)?),
         Input::Driver(monitor) => Box::new(IddCapture::new(monitor, config.fps)?),
     };
     let gpu = capture.gpu();

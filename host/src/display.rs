@@ -1,8 +1,9 @@
-//! Finding the display to capture, and the desk layout for the tray app.
+//! The displays Windows has: for `--list` and `--output`, the desk layout in
+//! the tray app, and finding a session's display of Bredvid's driver by its
+//! display path.
 //!
-//! On Windows every DXGI output is listed with the monitor's hardware ID. The
-//! Virtual Display Driver's monitors report `MTT1337`, which is how the host
-//! finds the tablet's screen without being told.
+//! On Windows every DXGI output is listed with the monitor's hardware ID.
+//! Bredvid's driver makes monitors with the EDID ID `BVD0001`.
 
 use serde::Serialize;
 
@@ -13,7 +14,7 @@ pub struct Output {
     pub adapter_name: String,
     /// e.g. `\\.\DISPLAY3`
     pub device_name: String,
-    /// e.g. `MONITOR\MTT1337\{...}\0001`
+    /// e.g. `MONITOR\BVD0001\{...}\0001`
     pub monitor_id: String,
     /// The monitor's own name from its EDID ("LG ULTRAGEAR"), as Windows
     /// display settings shows it; empty if Windows has none.
@@ -28,13 +29,14 @@ pub struct Output {
 }
 
 impl Output {
-    pub fn is_virtual(&self) -> bool {
-        self.monitor_id.contains("MTT1337")
+    /// A display Bredvid's driver made for a connected device.
+    pub fn is_bredvid(&self) -> bool {
+        is_bredvid_monitor(&self.monitor_id)
     }
 
-    /// What identifies the display across driver reloads and restarts: its
-    /// monitor ID (`MONITOR\MTT1337\{...}\0002`; every VDD display has its
-    /// own), or the `\\.\DISPLAYn` name if Windows gave it none.
+    /// What identifies the display when Windows renumbers `\\.\DISPLAYn`: its
+    /// monitor ID (`MONITOR\BVD0001\{...}\0002`), or the device name if
+    /// Windows gave it none.
     pub fn id(&self) -> &str {
         if self.monitor_id.is_empty() {
             &self.device_name
@@ -44,26 +46,44 @@ impl Output {
     }
 }
 
-/// The VDD displays' [`Output::id`]s.
-pub fn vdd_ids() -> Result<Vec<String>, String> {
-    Ok(outputs()?
-        .iter()
-        .filter(|o| o.is_virtual())
-        .map(|o| o.id().to_string())
-        .collect())
+/// Whether a monitor ID (`MONITOR\BVD0001\{...}\0003`) is one of Bredvid's
+/// driver's: EDID manufacturer `BVD`, product 1.
+pub fn is_bredvid_monitor(monitor_id: &str) -> bool {
+    monitor_id
+        .split('\\')
+        .nth(1)
+        .is_some_and(|hw| hw.eq_ignore_ascii_case("BVD0001"))
 }
 
-/// The VDD display whose [`Output::id`] is `id`, if Windows lists it.
-pub fn find_vdd(id: &str) -> Result<Option<Output>, String> {
+/// The display on display path `target_id` of the adapter with LUID
+/// `adapter_luid` (what Bredvid's driver reports for a monitor it added), if
+/// Windows lists it.
+pub fn find_target(adapter_luid: u64, target_id: u32) -> Result<Option<Output>, String> {
+    let Some(gdi) = paths()
+        .into_iter()
+        .find(|p| p.target == (adapter_luid, target_id))
+        .map(|p| p.gdi)
+    else {
+        return Ok(None);
+    };
     Ok(outputs()?
         .into_iter()
-        .find(|o| o.is_virtual() && o.id() == id))
+        .find(|o| o.device_name.eq_ignore_ascii_case(&gdi)))
+}
+
+/// An active display path: its source's `\\.\DISPLAYn`, the monitor's name
+/// and the target (adapter LUID, target ID).
+#[derive(Debug, Clone, PartialEq)]
+struct PathName {
+    gdi: String,
+    name: String,
+    target: (u64, u32),
 }
 
 /// The monitor ID of the display named `device_name` (a NUL-terminated
 /// `\\.\DISPLAYn`), or "" if Windows doesn't say.
 #[cfg(windows)]
-pub(crate) fn monitor_id(device_name: &[u16]) -> String {
+fn monitor_id(device_name: &[u16]) -> String {
     use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
     use windows::core::PCWSTR;
     let mut dd = DISPLAY_DEVICEW {
@@ -87,7 +107,7 @@ pub(crate) fn wide(s: &[u16]) -> String {
 pub fn outputs() -> Result<Vec<Output>, String> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 
-    let names = friendly_names();
+    let names = paths();
     let mut list = Vec::new();
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| format!("DXGI: {e}"))?;
@@ -109,8 +129,8 @@ pub fn outputs() -> Result<Vec<Output>, String> {
                         adapter_name: adapter_name.clone(),
                         name: names
                             .iter()
-                            .find(|(gdi, _)| gdi.eq_ignore_ascii_case(&device_name))
-                            .map(|(_, n)| n.clone())
+                            .find(|p| p.gdi.eq_ignore_ascii_case(&device_name))
+                            .map(|p| p.name.clone())
                             .unwrap_or_default(),
                         device_name,
                         monitor_id,
@@ -130,10 +150,10 @@ pub fn outputs() -> Result<Vec<Output>, String> {
     Ok(list)
 }
 
-/// `(\\.\DISPLAYn, monitor name)` for every active display, from the
-/// display configuration API; empty if it fails.
+/// Every active display path, from the display configuration API; empty if
+/// it fails.
 #[cfg(windows)]
-fn friendly_names() -> Vec<(String, String)> {
+fn paths() -> Vec<PathName> {
     use windows::Win32::Devices::Display::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
         DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
@@ -181,10 +201,15 @@ fn friendly_names() -> Vec<(String, String)> {
             if DisplayConfigGetDeviceInfo(&mut target.header) != 0 {
                 continue;
             }
-            let name = wide(&target.monitorFriendlyDeviceName);
-            if !name.is_empty() {
-                names.push((wide(&source.viewGdiDeviceName), name));
-            }
+            let luid = path.targetInfo.adapterId;
+            names.push(PathName {
+                gdi: wide(&source.viewGdiDeviceName),
+                name: wide(&target.monitorFriendlyDeviceName),
+                target: (
+                    (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart),
+                    path.targetInfo.id,
+                ),
+            });
         }
     }
     names
@@ -193,4 +218,27 @@ fn friendly_names() -> Vec<(String, String)> {
 #[cfg(not(windows))]
 pub fn outputs() -> Result<Vec<Output>, String> {
     Err("desktop capture is Windows-only for now; use --test".into())
+}
+
+#[cfg(not(windows))]
+fn paths() -> Vec<PathName> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bredvid_monitors_are_bvd0001() {
+        assert!(is_bredvid_monitor(
+            "MONITOR\\BVD0001\\{4d36e96e-e325-11ce-bfc1-08002be10318}\\0003"
+        ));
+        assert!(is_bredvid_monitor("monitor\\bvd0001\\{x}\\0001"));
+        // The Virtual Display Driver's and real monitors are not.
+        assert!(!is_bredvid_monitor("MONITOR\\MTT1337\\{x}\\0001"));
+        assert!(!is_bredvid_monitor("MONITOR\\GSM5B7F\\{x}\\0001"));
+        assert!(!is_bredvid_monitor("MONITOR\\BVD00012\\{x}\\0001"));
+        assert!(!is_bredvid_monitor(""));
+    }
 }

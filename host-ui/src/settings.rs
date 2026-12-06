@@ -21,9 +21,6 @@ pub struct Settings {
     pub connect_on_usb: bool,
     /// Start (hidden, in the tray) when signing in to Windows.
     pub start_with_windows: bool,
-    /// Switch the virtual display to the device's resolution when it
-    /// connects (adding the mode to the driver's settings if needed).
-    pub match_resolution: bool,
 }
 
 impl Default for Settings {
@@ -33,7 +30,6 @@ impl Default for Settings {
             fps: 0,
             connect_on_usb: true,
             start_with_windows: false,
-            match_resolution: true,
         }
     }
 }
@@ -115,10 +111,9 @@ mod tests {
                 s.bitrate_kbps,
                 s.fps,
                 s.connect_on_usb,
-                s.start_with_windows,
-                s.match_resolution
+                s.start_with_windows
             ),
-            (20_000, 0, true, false, true)
+            (20_000, 0, true, false)
         );
         assert!(problem.is_none());
     }
@@ -131,23 +126,16 @@ mod tests {
             fps: 30,
             connect_on_usb: false,
             start_with_windows: true,
-            match_resolution: false,
         };
         save(&path, &s).unwrap();
         assert_eq!(load(&path), (s, None));
-        // A file from before match_resolution existed turns it on.
+        // A file from when the display's resolution was a setting still loads.
         fs::write(
             &path,
-            br#"{"bitrate_kbps":35000,"fps":30,"connect_on_usb":false,"start_with_windows":true}"#,
+            br#"{"bitrate_kbps":35000,"fps":30,"connect_on_usb":false,"start_with_windows":true,"match_resolution":false}"#,
         )
         .unwrap();
-        assert_eq!(
-            load(&path).0,
-            Settings {
-                match_resolution: true,
-                ..s
-            }
-        );
+        assert_eq!(load(&path), (s, None));
         fs::write(&path, br#"{"fps":60}"#).unwrap();
         assert_eq!(
             load(&path).0,

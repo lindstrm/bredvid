@@ -1,19 +1,19 @@
 //! The host's network side: accepts connections, runs the pairing handshake
 //! off the accept thread, and streams to up to [`MAX_SESSIONS`] devices at
-//! once, each on its own virtual display (see [`assign`]). Used by the
-//! console binary (`main.rs`) and the tray app, which gets everything worth
-//! showing through [`Event`]s.
+//! once, each on a display of its own that Bredvid's display driver creates
+//! at the device's size when it connects and removes when it leaves (see
+//! [`idd`]). Used by the console binary (`main.rs`) and the tray app, which
+//! gets everything worth showing through [`Event`]s.
 //!
 //! Threads: the accept loop hands every connection to its own handshake
 //! thread (at most [`MAX_HANDSHAKES`] at once, each with a [`HELLO_TIMEOUT`]
 //! deadline). Accepted connections go over a channel to one coordinator
 //! thread. A device that is already streaming (say, it switched from Wi-Fi
 //! to USB) replaces its own session: the old one is shut down and joined, so
-//! its capture is released, before the new one starts. Another device gets
-//! a session of its own, which picks a free virtual display (or has the
-//! driver add one, and is refused when that fails). A fifth device is
-//! refused. With `--output` (one fixed
-//! display) the newest connection takes over, as it always did. A
+//! its display is removed, before the new one starts. Another device gets a
+//! session and a display of its own. A fifth device is refused. With
+//! `--output` (the console streaming one existing display through Desktop
+//! Duplication) the newest connection takes over, as it always did. A
 //! connection that is refused or never says hello never touches a stream.
 //!
 //! A UI follows the server through [`Event`]s (per session: started,
@@ -21,7 +21,6 @@
 //! [`Control`] handle (disconnect one device or all, forget, stream
 //! settings, the USB watcher switch).
 
-use crate::assign::{self, Plan, Sticky};
 use crate::discovery;
 use crate::display;
 use crate::ffmpeg::{Encoder, Ffmpeg, Settings, Source};
@@ -32,7 +31,6 @@ use crate::protocol::{
     self, Challenge, Close, Hello, PROTO_VERSION, PairRequired, Paired, StreamStart, to_hex,
 };
 use crate::usb;
-use crate::vdd;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -54,8 +52,11 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a session gets to send CLOSE and stop after [`Control::disconnect`]
 /// before its socket is shut down anyway.
 const CLOSE_GRACE: Duration = Duration::from_secs(2);
-/// Devices that may stream at once (each on its own virtual display).
-pub const MAX_SESSIONS: usize = assign::MAX_SESSIONS;
+/// Devices that may stream at once (each on its own display).
+pub const MAX_SESSIONS: usize = 4;
+/// Everything a session does before STREAM_START (the driver adding its
+/// display and Windows turning it on) fits in this: the app waits 10 s.
+pub const SETUP_BUDGET: Duration = Duration::from_secs(7);
 
 /// Receives everything the server has to say.
 pub type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
@@ -110,13 +111,14 @@ pub struct SessionInfo {
     pub client_width: u32,
     pub client_height: u32,
     pub client_fps: u32,
-    /// The captured display's device name (`\\.\DISPLAY11`); `None` for the
-    /// test pattern. A driver reload can rename it; `display_id` stays.
+    /// The streamed display's device name (`\\.\DISPLAY11`); `None` for the
+    /// test pattern. Windows can rename it; `display_id` stays.
     pub display: Option<String>,
-    /// The captured display's `display::Output::id` (its monitor ID); `None`
-    /// for the test pattern.
+    /// The streamed display's `display::Output::id` (its monitor ID,
+    /// `MONITOR\BVD0001\{…}\0003` for a display of Bredvid's driver); `None`
+    /// for the test pattern, or if Windows didn't list the display in time.
     pub display_id: Option<String>,
-    /// What is sent: the captured display's size (or the test pattern's).
+    /// What is sent: the display's size (or the test pattern's).
     pub width: u32,
     pub height: u32,
     /// Capture rate in use (the device's rate unless overridden).
@@ -176,15 +178,13 @@ pub struct StreamSettings {
     pub bitrate_kbps: u32,
     /// Capture rate; 0 = the device's refresh rate.
     pub fps: u32,
-    /// Switch the virtual display to the device's resolution before
-    /// streaming (adding the mode to VDD's settings if needed); see [`vdd`].
-    pub match_resolution: bool,
 }
 
 /// How frames get captured and encoded.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Pipeline {
-    /// In-process on Windows: Desktop Duplication + the GPU's Media Foundation encoder.
+    /// In-process on Windows: the display driver's frames (or, with
+    /// `--output`, Desktop Duplication) + the GPU's Media Foundation encoder.
     Native,
     Ffmpeg(Encoder),
 }
@@ -215,27 +215,6 @@ impl Pipeline {
     }
 }
 
-/// Where the native pipeline takes a session's frames from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Capture {
-    /// A VDD display through Desktop Duplication.
-    #[default]
-    Duplication,
-    /// Spike: a monitor of Bredvid's own display driver per session, read
-    /// from the driver's frame ring ([`idd`]); shows DRM video, no VDD.
-    Idd,
-}
-
-impl Capture {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "duplication" => Some(Capture::Duplication),
-            "idd" => Some(Capture::Idd),
-            _ => None,
-        }
-    }
-}
-
 /// What to stream and how; the console host builds this from its flags.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -243,8 +222,9 @@ pub struct Config {
     pub port: u16,
     /// Stream a test pattern instead of the desktop.
     pub test: bool,
-    /// Capture adapter and output (one device at a time, the newest takes
-    /// over); `None` gives each device its own VDD display.
+    /// Stream this existing display (adapter, output) through Desktop
+    /// Duplication, one device at a time (the newest takes over); `None`
+    /// gives each device a display of its own from Bredvid's display driver.
     pub output: Option<(u32, u32)>,
     /// `None`: pick by source (native for a display, nvenc then x264 for --test).
     pub encoders: Option<Vec<Pipeline>>,
@@ -256,11 +236,6 @@ pub struct Config {
     /// Errors may name the console host's flags (--port, --output, --list,
     /// --encoder); a UI leaves this false for plain wording.
     pub console: bool,
-    /// Make the virtual display the device's size before streaming (the
-    /// console host's `--keep-resolution` turns it off); see [`vdd`].
-    pub match_resolution: bool,
-    /// Desktop Duplication of a VDD display, or (spike) Bredvid's display driver.
-    pub capture: Capture,
 }
 
 impl Default for Config {
@@ -274,8 +249,6 @@ impl Default for Config {
             bitrate_kbps: 20_000,
             ffmpeg: "ffmpeg".into(),
             console: false,
-            match_resolution: true,
-            capture: Capture::Duplication,
         }
     }
 }
@@ -293,8 +266,6 @@ struct Ctx {
     host_id: String,
     host_name: String,
     control: Control,
-    /// One session picks (and maybe adds) a virtual display at a time.
-    assigning: Mutex<()>,
 }
 
 /// Steers a running server from another thread (the UI). Cheap to clone.
@@ -307,8 +278,6 @@ struct ControlInner {
     usb: Arc<AtomicBool>,
     /// Sessions that haven't ended, oldest first.
     sessions: Mutex<Vec<Arc<Live>>>,
-    /// Which virtual display each device had last.
-    sticky: Sticky,
 }
 
 /// Why the PC is ending a session.
@@ -321,17 +290,12 @@ enum Stop {
 
 /// A running session as the coordinator and [`Control`] see it.
 struct Live {
-    /// Unique for this server run.
-    id: u64,
     device_id: String,
     /// A clone of the session's socket, for shutting it down.
     stream: TcpStream,
     stop: Mutex<Option<Stop>>,
     ended: AtomicBool,
     info: Mutex<Option<SessionInfo>>,
-    /// The virtual display it holds (`display::Output::id`), once it has one;
-    /// None for the test pattern and `--output`.
-    display: Mutex<Option<String>>,
 }
 
 impl Live {
@@ -360,17 +324,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Control {
-    fn new(pairing: Arc<Pairing>, config: &Config, sticky: Sticky) -> Self {
+    fn new(pairing: Arc<Pairing>, config: &Config) -> Self {
         Self(Arc::new(ControlInner {
             pairing,
             settings: Mutex::new(StreamSettings {
                 bitrate_kbps: config.bitrate_kbps,
                 fps: config.fps.unwrap_or(0),
-                match_resolution: config.match_resolution,
             }),
             usb: Arc::new(AtomicBool::new(true)),
             sessions: Mutex::new(Vec::new()),
-            sticky,
         }))
     }
 
@@ -387,11 +349,10 @@ impl Control {
         self.stop_where(Stop::Disconnected, |live| live.device_id == device_id)
     }
 
-    /// Unpairs `device_id` (see [`Pairing::forget`]), forgets its display and
-    /// ends its stream if it has one. Ok(false) if it wasn't paired.
+    /// Unpairs `device_id` (see [`Pairing::forget`]) and ends its stream if
+    /// it has one. Ok(false) if it wasn't paired.
     pub fn forget(&self, device_id: &str) -> Result<bool, String> {
         let removed = self.0.pairing.forget(device_id)?;
-        self.0.sticky.forget(device_id);
         self.stop_where(Stop::Forgotten, |live| live.device_id == device_id);
         Ok(removed)
     }
@@ -464,16 +425,6 @@ impl Control {
     fn remove(&self, live: &Arc<Live>) {
         lock(&self.0.sessions).retain(|l| !Arc::ptr_eq(l, live));
     }
-
-    /// The displays other running sessions hold.
-    fn held(&self, me: &Live) -> Vec<String> {
-        let lives = lock(&self.0.sessions).clone();
-        lives
-            .iter()
-            .filter(|l| l.id != me.id && !l.ended.load(Ordering::Acquire))
-            .filter_map(|l| lock(&l.display).clone())
-            .collect()
-    }
 }
 
 impl Ctx {
@@ -508,10 +459,9 @@ impl Server {
         })?;
         let path = pairing::default_path()
             .ok_or("can't find a folder for settings: neither APPDATA nor HOME is set")?;
-        let sticky = Sticky::open(path.parent().map(|d| d.join(assign::FILE_NAME)));
         let pairing = Arc::new(Pairing::open(path)?);
         let host_id = pairing.host_id();
-        let control = Control::new(pairing.clone(), &config, sticky);
+        let control = Control::new(pairing.clone(), &config);
         Ok(Self {
             listener,
             ctx: Arc::new(Ctx {
@@ -521,7 +471,6 @@ impl Server {
                 host_id,
                 host_name: discovery::computer_name(),
                 control,
-                assigning: Mutex::new(()),
             }),
         })
     }
@@ -761,7 +710,6 @@ fn admit(running: &[&str], device_id: &str, single: bool) -> Admit {
 fn coordinate(ctx: &Arc<Ctx>, queue: Receiver<Accepted>) {
     let mut running: Vec<(Arc<Live>, thread::JoinHandle<()>)> = Vec::new();
     let single = ctx.config.output.is_some();
-    let mut next_id = 1u64;
     for conn in queue {
         let ctl = match conn.stream.try_clone() {
             Ok(c) => c,
@@ -807,15 +755,12 @@ fn coordinate(ctx: &Arc<Ctx>, queue: Receiver<Accepted>) {
             Admit::New => ctx.log(format!("{peer}: connected")),
         }
         let live = Arc::new(Live {
-            id: next_id,
             device_id: conn.hello.device_id.clone(),
             stream: ctl,
             stop: Mutex::new(None),
             ended: AtomicBool::new(false),
             info: Mutex::new(None),
-            display: Mutex::new(None),
         });
-        next_id += 1;
         ctx.control.add(live.clone());
         let (ctx, session_live) = (ctx.clone(), live.clone());
         let session = thread::spawn(move || session_thread(conn, &ctx, &session_live));
@@ -946,15 +891,19 @@ fn run_session(
 
     let config = &ctx.config;
     let wanted = ctx.control.settings();
-    let (source, display, display_id, monitor) =
-        match pick(ctx, hello, wanted.match_resolution, live) {
-            Ok(s) => s,
-            // Disconnected (or taken over) while it was being set up: no ERROR,
-            // so a Disconnect still ends with CLOSE only.
-            Err(_) if live.stop_reason().is_some() => return Ok(()),
-            Err(msg) => return refuse(&mut w, msg),
-        };
-    // Stopped (taken over, disconnected) while the display was switching.
+    let Picked {
+        source,
+        display,
+        display_id,
+        monitor,
+    } = match pick(ctx, hello, live) {
+        Ok(p) => p,
+        // Disconnected (or taken over) while it was being set up: no ERROR,
+        // so a Disconnect still ends with CLOSE only.
+        Err(_) if live.stop_reason().is_some() => return Ok(()),
+        Err(msg) => return refuse(&mut w, msg),
+    };
+    // Stopped (taken over, disconnected) while the display was being made.
     if live.stop_reason().is_some() {
         return Ok(());
     }
@@ -990,7 +939,7 @@ fn run_session(
         client_height: hello.height,
         client_fps: hello.fps,
         display,
-        display_id: (!display_id.is_empty()).then(|| display_id.clone()),
+        display_id,
         width,
         height,
         fps: settings.fps,
@@ -1019,8 +968,7 @@ fn run_session(
         publish(ctx, live, &info, i == 0);
         let encoder = match pipeline {
             Pipeline::Native => {
-                let input = (source, display_id, monitor);
-                return run_native(input, &settings, &mut w, ctx, live, info);
+                return run_native((source, monitor), &settings, &mut w, ctx, live, info);
             }
             Pipeline::Ffmpeg(encoder) => encoder,
         };
@@ -1056,14 +1004,14 @@ fn publish(ctx: &Ctx, live: &Live, info: &SessionInfo, first: bool) {
     });
 }
 
-/// What to capture: the source, its `display::Output::id`, and with
-/// `--capture idd` the session's driver monitor.
-type Input = (Source, String, Option<idd::Monitor>);
+/// What to capture: the source, and for a session of its own the display
+/// driver's monitor (`None` with `--output` and the test pattern).
+type Input = (Source, Option<idd::Monitor>);
 
 /// Streams with the in-process Windows pipeline (no ffmpeg).
 #[cfg(windows)]
 fn run_native(
-    (source, display_id, monitor): Input,
+    (source, monitor): Input,
     settings: &Settings,
     w: &mut impl Write,
     ctx: &Arc<Ctx>,
@@ -1078,11 +1026,7 @@ fn run_native(
                 adapter, output, ..
             },
             None,
-        ) => Input::Desktop {
-            adapter,
-            output,
-            display_id,
-        },
+        ) => Input::Desktop { adapter, output },
         _ => {
             let msg = if ctx.config.console {
                 "the native encoder captures a display; use --encoder nvenc or x264 with --test"
@@ -1147,21 +1091,66 @@ fn refuse<T>(w: &mut impl Write, msg: String) -> BoxResult<T> {
     Err(msg.into())
 }
 
-/// [`pick_source`], or with `--capture idd` a monitor of Bredvid's display
-/// driver at the device's size, made before STREAM_START so a missing or
-/// failing driver refuses the connection with a reason ([`idd::Monitor`]).
-#[allow(clippy::type_complexity)]
-fn pick(
-    ctx: &Ctx,
-    hello: &Hello,
-    match_resolution: bool,
-    live: &Live,
-) -> Result<(Source, Option<String>, String, Option<idd::Monitor>), String> {
-    if ctx.config.capture != Capture::Idd || ctx.config.test {
-        let (source, display, id) = pick_source(ctx, hello, match_resolution, live)?;
-        return Ok((source, display, id, None));
+/// What a session streams, picked before STREAM_START.
+struct Picked {
+    source: Source,
+    /// `SessionInfo::display` and `SessionInfo::display_id`.
+    display: Option<String>,
+    display_id: Option<String>,
+    /// The session's own display from Bredvid's display driver, removed when
+    /// it's dropped; `None` for `--output` and the test pattern.
+    monitor: Option<idd::Monitor>,
+}
+
+/// The test pattern (`--test`), the display named by `--output`, or (the
+/// default) a display of Bredvid's display driver at the device's size and
+/// rate, made before STREAM_START so a missing or failing driver refuses
+/// the connection with a reason the device shows ([`idd::Monitor`]).
+fn pick(ctx: &Ctx, hello: &Hello, live: &Live) -> Result<Picked, String> {
+    let config = &ctx.config;
+    if config.test {
+        return Ok(Picked {
+            source: Source::Test {
+                width: hello.width,
+                height: hello.height,
+            },
+            display: None,
+            display_id: None,
+            monitor: None,
+        });
     }
-    let deadline = Instant::now() + vdd::BUDGET;
+    if let Some((adapter, output)) = config.output {
+        let outputs = display::outputs()?;
+        let see_list = if config.console { "; see --list" } else { "" };
+        let out = outputs
+            .iter()
+            .find(|x| x.adapter == adapter && x.output == output)
+            .ok_or(format!("no display {adapter}:{output}{see_list}"))?;
+        if (out.width, out.height) != (hello.width, hello.height) {
+            ctx.log(format!(
+                "  note: {} is {}x{} but the client is {}x{}; set the display to {}x{} in Windows display settings for a sharp picture",
+                out.device_name,
+                out.width,
+                out.height,
+                hello.width,
+                hello.height,
+                hello.width,
+                hello.height
+            ));
+        }
+        return Ok(Picked {
+            source: Source::Desktop {
+                adapter,
+                output,
+                width: out.width,
+                height: out.height,
+            },
+            display: Some(out.device_name.clone()),
+            display_id: Some(out.id().to_string()),
+            monitor: None,
+        });
+    }
+    let deadline = Instant::now() + SETUP_BUDGET;
     // A takeover joins this session before the newcomer starts, so stop
     // waiting for Windows as soon as the session is told to stop.
     let cancel = || live.stop_reason().is_some();
@@ -1173,175 +1162,33 @@ fn pick(
         deadline,
         &cancel,
         &|l| ctx.log(l),
-    )?;
+    )
+    .map_err(|e| {
+        if e == idd::NO_DRIVER && config.console {
+            format!("{e}, or stream an existing display with --output (see --list)")
+        } else {
+            e
+        }
+    })?;
     let (width, height) = monitor.size();
-    Ok((
-        Source::Driver { width, height },
-        Some(idd::DISPLAY_NAME.into()),
-        monitor.display_id(),
-        Some(monitor),
-    ))
-}
-
-/// What to capture, the captured display's device name (`None` for the
-/// test pattern) and its `display::Output::id` ("" for the test pattern).
-/// Without `--output` the session gets a virtual display of its own first
-/// ([`assign_display`]). With `match_resolution`, a VDD display that isn't the
-/// device's size is switched to it ([`vdd::match_display`]); that can refuse
-/// the connection while Windows asks for permission to add the mode. All of
-/// it fits in [`vdd::BUDGET`], because the app waits 10 s for STREAM_START.
-fn pick_source(
-    ctx: &Ctx,
-    hello: &Hello,
-    match_resolution: bool,
-    live: &Live,
-) -> Result<(Source, Option<String>, String), String> {
-    let config = &ctx.config;
-    if config.test {
-        return Ok((
-            Source::Test {
-                width: hello.width,
-                height: hello.height,
-            },
-            None,
-            String::new(),
-        ));
-    }
-    let deadline = Instant::now() + vdd::BUDGET;
-    let mut out = match config.output {
-        Some(_) => choose_output(ctx, &display::outputs()?)?.clone(),
-        None => assign_display(ctx, hello, live, deadline)?,
-    };
-    if match_resolution
-        && out.is_virtual()
-        && (out.width, out.height) != (hello.width, hello.height)
-    {
-        let req = vdd::Request {
-            width: hello.width,
-            height: hello.height,
-            fps: hello.fps,
-            display: out.id().to_string(),
-        };
-        let cancel = || live.stop_reason().is_some();
-        if let vdd::Outcome::Refuse(msg) =
-            vdd::match_display(&req, deadline, &cancel, &|l| ctx.log(l))
-        {
-            return Err(msg);
-        }
-        // Read again: the size changed, and after a driver reload the
-        // display may have another name (or still be on its way back).
-        let gone = || {
-            "the virtual display went away while Bredvid was changing its resolution; connect again in a moment".to_string()
-        };
-        out = match config.output {
-            Some(_) => choose_output(ctx, &display::outputs()?)?.clone(),
-            None => display::find_vdd(&req.display)?.ok_or_else(gone)?,
-        };
-    }
-    if (out.width, out.height) != (hello.width, hello.height) {
+    // The desk in the tray app finds the session's display by its name.
+    let shown = monitor.find_display(deadline);
+    if shown.is_none() {
         ctx.log(format!(
-            "  note: {} is {}x{} but the client is {}x{}; set the display to {}x{} in Windows display settings for a sharp picture",
-            out.device_name,
-            out.width,
-            out.height,
-            hello.width,
-            hello.height,
-            hello.width,
-            hello.height
+            "  note: Windows doesn't list the Bredvid display yet; streaming it anyway as \"{}\"",
+            idd::DISPLAY_NAME
         ));
     }
-    Ok((
-        Source::Desktop {
-            adapter: out.adapter,
-            output: out.output,
-            width: out.width,
-            height: out.height,
-        },
-        Some(out.device_name.clone()),
-        out.id().to_string(),
-    ))
-}
-
-fn no_vdd(config: &Config) -> &'static str {
-    if config.console {
-        "no Virtual Display Driver monitor found: install VDD and enable a display, or pick one with --output (see --list)"
-    } else {
-        "no virtual display on this PC; run Bredvid Setup again to install it"
-    }
-}
-
-/// `--output`: the display to capture.
-fn choose_output<'a>(
-    ctx: &Ctx,
-    outputs: &'a [display::Output],
-) -> Result<&'a display::Output, String> {
-    let config = &ctx.config;
-    let see_list = if config.console { "; see --list" } else { "" };
-    match config.output {
-        Some((a, o)) => outputs
-            .iter()
-            .find(|x| x.adapter == a && x.output == o)
-            .ok_or(format!("no display {a}:{o}{see_list}")),
-        None => outputs
-            .iter()
-            .find(|x| x.is_virtual())
-            .ok_or_else(|| no_vdd(config).to_string()),
-    }
-}
-
-/// Gives the session a virtual display of its own ([`assign::plan`]): its
-/// device's last one if free, another free one, or one the driver adds.
-/// Otherwise the connection is refused.
-fn assign_display(
-    ctx: &Ctx,
-    hello: &Hello,
-    live: &Live,
-    deadline: Instant,
-) -> Result<display::Output, String> {
-    let sticky = &ctx.control.0.sticky;
-    let picking = lock(&ctx.assigning);
-    // Adding a display leaves a second for the resolution switch after it.
-    let until = deadline
-        .checked_sub(Duration::from_secs(1))
-        .unwrap_or(deadline);
-    let mut screens = VddScreens { ctx, live, until };
-    let held = ctx.control.held(live);
-    let plan = assign::plan(&mut screens, &held, sticky.get(&hello.device_id).as_deref());
-    if live.stop_reason().is_some() {
-        // Stopped while a display was being added: use nothing.
-        return Err("stopped".into());
-    }
-    let id = match plan {
-        Plan::Use(id) => {
-            // Taken before the next session looks.
-            *lock(&live.display) = Some(id.clone());
-            drop(picking);
-            sticky.set(&hello.device_id, &id);
-            id
-        }
-        Plan::Refuse(msg) => return Err(msg),
-        Plan::NoDriver => return Err(no_vdd(&ctx.config).to_string()),
-    };
-    display::find_vdd(&id)?
-        .ok_or_else(|| "the virtual display went away; connect again in a moment".to_string())
-}
-
-/// The real VDD displays for [`assign::plan`].
-struct VddScreens<'a> {
-    ctx: &'a Ctx,
-    live: &'a Live,
-    until: Instant,
-}
-
-impl assign::Screens for VddScreens<'_> {
-    fn list(&mut self) -> Result<Vec<String>, String> {
-        display::vdd_ids()
-    }
-
-    fn grow(&mut self, want: usize) -> vdd::Grown {
-        let cancel = || self.live.stop_reason().is_some();
-        vdd::grow(want, self.until, &cancel, &|l| self.ctx.log(l))
-    }
+    Ok(Picked {
+        source: Source::Driver { width, height },
+        display: Some(
+            shown
+                .as_ref()
+                .map_or(idd::DISPLAY_NAME.into(), |o| o.device_name.clone()),
+        ),
+        display_id: shown.map(|o| o.id().to_string()),
+        monitor: Some(monitor),
+    })
 }
 
 /// Reads ffmpeg's output and queues packets for the socket. When the socket

@@ -1,15 +1,24 @@
-//! Spike: capture from Bredvid's own display driver (`driver/bredvid-display`)
-//! instead of a VDD display through Desktop Duplication (`--capture idd`).
+//! Every session's display: Bredvid's own display driver
+//! (`driver/bredvid-display`).
 //!
 //! Each session asks the driver for a monitor of its own at the device's size
 //! and refresh rate ([`Monitor::create`], `IOCTL_ADD`), keeps it alive with a
 //! heartbeat every second while the session runs, and removes it when the
-//! session ends (drop). The driver copies every frame Windows composes for
-//! that monitor out of its IddCx swap chain into a ring of keyed-mutex
-//! textures; [`IddCapture`] takes the newest one into the same D3D11 video
-//! processor + Media Foundation path Desktop Duplication feeds. Because the
-//! frames come from the swap chain, video Windows hides from capture APIs
-//! (PlayReady in Edge) should be in them; that is what the spike tests.
+//! session ends (drop). So a display exists only while its device is
+//! connected, always at the device's mode. The driver copies every frame
+//! Windows composes for that monitor out of its IddCx swap chain into a ring
+//! of keyed-mutex textures; [`IddCapture`] takes the newest one into the
+//! D3D11 video processor + Media Foundation encoder. Because the frames come
+//! from the swap chain, video Windows hides from capture APIs (PlayReady in
+//! Edge) is in them.
+//!
+//! Identity: the driver keys a monitor by [`session_id`], a hash of the
+//! device ID, and takes the monitor's EDID serial and container ID from it
+//! (`CAP_DEVICE_IDENTITY`), so a device is the same monitor to Windows on
+//! every connection and after a reboot, and keeps the place, scale and mode
+//! Windows saved for it. The connector slot it asks for
+//! ([`modes::preferred_id`]) is derived from the same hash, so it usually
+//! gets the same slot too.
 //!
 //! The host runs as the logged-in user, so it can't duplicate handles into
 //! the driver's WUDFHost (LocalService) as Rubylight's service-hosted host
@@ -25,8 +34,8 @@
 use bredvid_display_proto::control::{self, AddRequest};
 use bredvid_display_proto::{modes, ring};
 
-/// What the session's display is called in the log and the tray app.
-pub const DISPLAY_NAME: &str = "Bredvid display (driver)";
+/// What a session's display is called when Windows doesn't list it (yet).
+pub const DISPLAY_NAME: &str = "Bredvid display";
 /// Texture slots per ring: enough that the driver rarely waits for the host.
 pub const SLOTS: u32 = 4;
 /// How long Windows may show the display at another size than asked before
@@ -34,8 +43,8 @@ pub const SLOTS: u32 = 4;
 #[cfg(windows)]
 const MISMATCH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
-#[cfg(windows)]
-const NO_DRIVER: &str = "Bredvid's display driver isn't installed: run install-local.ps1 from the driver package in an elevated PowerShell, or start without --capture idd";
+/// Why a session can't get a display when the driver isn't there.
+pub const NO_DRIVER: &str = "Bredvid's display driver isn't installed; run Bredvid Setup again";
 
 /// The driver's key for a device's monitor: a 64-bit FNV-1a hash of its
 /// device ID, never 0. The same device reconnecting gets the same key, and
@@ -49,11 +58,6 @@ pub fn session_id(device_id: &str) -> u64 {
     h.max(1)
 }
 
-/// `display::Output::id`-like name for a driver monitor, for `SessionInfo`.
-pub fn display_id(session_id: u64) -> String {
-    format!("idd:{session_id:016x}")
-}
-
 /// The `IOCTL_ADD` request for a device's monitor. `fps` is the client's
 /// HELLO value, so it is clamped before it is scaled.
 pub fn add_request(device_id: &str, width: u32, height: u32, fps: u32) -> AddRequest {
@@ -62,7 +66,8 @@ pub fn add_request(device_id: &str, width: u32, height: u32, fps: u32) -> AddReq
         width,
         height,
         refresh_mhz: fps.clamp(modes::MIN_REFRESH_MHZ / 1000, modes::MAX_REFRESH_MHZ / 1000) * 1000,
-        preferred_monitor_id: 0,
+        // A slot of its own if free (not exact: never wait for one).
+        preferred_monitor_id: modes::preferred_id(session_id(device_id)),
         flags: 0,
         max_luminance_nits: 0,
         max_frame_avg_nits: 0,
@@ -127,26 +132,34 @@ pub fn ring_problem(
 pub fn check_info(info: &control::InfoReply) -> Result<(), String> {
     if !info.compatible() {
         return Err(format!(
-            "the installed display driver speaks protocol {}, this host {}; install the driver package that belongs to this host",
+            "the installed display driver speaks protocol {}, this Bredvid {}; run Bredvid Setup again",
             info.protocol_version,
             bredvid_display_proto::PROTOCOL_VERSION
         ));
     }
-    if info.caps & control::CAP_NAMED_RING == 0 {
-        return Err("the installed display driver can't create a frame ring for an unelevated host; install the driver package that belongs to this host".into());
+    if info.caps & control::CAP_NAMED_RING == 0 || info.caps & control::CAP_DEVICE_IDENTITY == 0 {
+        return Err(
+            "the installed display driver is older than this Bredvid; run Bredvid Setup again"
+                .into(),
+        );
     }
     Ok(())
 }
 
 #[cfg(windows)]
-pub use win::{IddCapture, Monitor};
+pub use win::{IddCapture, Monitor, installed};
 
 #[cfg(not(windows))]
-pub use other::Monitor;
+pub use other::{Monitor, installed};
 
 #[cfg(not(windows))]
 mod other {
     use std::time::Instant;
+
+    /// Bredvid's display driver is Windows-only.
+    pub fn installed() -> bool {
+        false
+    }
 
     /// Bredvid's display driver is Windows-only; this never exists.
     pub struct Monitor {
@@ -170,7 +183,7 @@ mod other {
             match self.never {}
         }
 
-        pub fn display_id(&self) -> String {
+        pub fn find_display(&self, _deadline: Instant) -> Option<crate::display::Output> {
             match self.never {}
         }
     }
@@ -219,6 +232,10 @@ mod win {
     /// server ends such a session without sending it.
     const STOPPED: &str = "the session stopped while its Bredvid display was being set up";
 
+    fn luid_u64(l: LUID) -> u64 {
+        (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart)
+    }
+
     fn guid() -> GUID {
         GUID::from_u128(bredvid_display_proto::INTERFACE_GUID_U128)
     }
@@ -249,6 +266,12 @@ mod win {
         Err(NO_DRIVER.into())
     }
 
+    /// Whether the driver is installed and running (its control interface is
+    /// there); cheap enough for the tray app to ask every few seconds.
+    pub fn installed() -> bool {
+        interface_path().is_ok()
+    }
+
     fn is(e: &windows::core::Error, win32: WIN32_ERROR) -> bool {
         e.code() == win32.to_hresult()
     }
@@ -262,6 +285,8 @@ mod win {
         height: u32,
         /// The GPU that renders it, once Windows assigned a swap chain.
         render_luid: LUID,
+        /// The driver's adapter LUID and the OS target ID: the display path.
+        target: (LUID, u32),
         generation: u32,
     }
 
@@ -308,6 +333,7 @@ mod win {
                 width,
                 height,
                 render_luid: LUID::default(),
+                target: (LUID::default(), 0),
                 generation: 0,
             };
             let mut info = [0u8; InfoReply::SIZE];
@@ -334,6 +360,13 @@ mod win {
             }
             let reply = AddReply::decode(&reply)
                 .map_err(|e| format!("the display driver answered oddly ({e})"))?;
+            monitor.target = (
+                LUID {
+                    LowPart: reply.adapter_luid_low,
+                    HighPart: reply.adapter_luid_high,
+                },
+                reply.target_id,
+            );
             log(format!(
                 "  Bredvid display driver: display {} (target {}) at {width}x{height}, {fps} Hz; waiting for Windows to show it",
                 reply.monitor_id, reply.target_id
@@ -364,8 +397,21 @@ mod win {
             (self.width, self.height)
         }
 
-        pub fn display_id(&self) -> String {
-            display_id(self.session_id)
+        /// The display as Windows lists it (`\\.\DISPLAYn`, monitor ID),
+        /// looked up by its display path; waits for it until `deadline` (at
+        /// most a second), since Windows lists it a moment after turning it on.
+        pub fn find_display(&self, deadline: Instant) -> Option<crate::display::Output> {
+            let (luid, target) = self.target;
+            let until = deadline.min(Instant::now() + Duration::from_secs(1));
+            loop {
+                if let Ok(Some(o)) = crate::display::find_target(luid_u64(luid), target) {
+                    return Some(o);
+                }
+                if Instant::now() >= until {
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
         }
 
         /// `DeviceIoControl`; the number of bytes the driver returned.
@@ -675,7 +721,6 @@ mod tests {
         assert_eq!(a, session_id("3f1c9a2e-tab"));
         assert_ne!(a, session_id("3f1c9a2e-pixel"));
         assert_ne!(session_id(""), 0);
-        assert_eq!(display_id(0xab), "idd:00000000000000ab");
     }
 
     #[test]
@@ -683,7 +728,13 @@ mod tests {
         let r = add_request("tab", 2560, 1600, 60);
         assert_eq!((r.width, r.height, r.refresh_mhz), (2560, 1600, 60_000));
         assert_eq!(r.session_id, session_id("tab"));
-        assert_eq!(r.preferred_monitor_id, 0);
+        // The same slot each time if it's free: 1..=15 from the same hash.
+        assert_eq!(
+            r.preferred_monitor_id,
+            add_request("tab", 1920, 1080, 30).preferred_monitor_id
+        );
+        assert!((1..=modes::MAX_MONITOR_ID).contains(&r.preferred_monitor_id));
+        assert_eq!(r.flags, 0);
         // The driver decodes exactly what the host encodes.
         assert_eq!(AddRequest::decode(&r.encode()), Ok(r));
         // 0 Hz, or a HELLO fps that would overflow once scaled to millihertz,
@@ -754,8 +805,12 @@ mod tests {
             caps,
             driver_version: 0x0200,
         };
-        let all = control::CAP_HDR | control::CAP_NAMED_RING;
+        let all = control::CAP_HDR | control::CAP_NAMED_RING | control::CAP_DEVICE_IDENTITY;
         assert!(check_info(&info(bredvid_display_proto::PROTOCOL_VERSION, all)).is_ok());
+        // The spike's driver (no per-device identity) and older: run Setup again.
+        let spike = control::CAP_HDR | control::CAP_NAMED_RING;
+        let old = check_info(&info(bredvid_display_proto::PROTOCOL_VERSION, spike)).unwrap_err();
+        assert!(old.contains("Bredvid Setup"), "{old}");
         assert!(
             check_info(&info(
                 bredvid_display_proto::PROTOCOL_VERSION,

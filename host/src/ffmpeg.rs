@@ -14,8 +14,9 @@ pub enum Source {
         width: u32,
         height: u32,
     },
-    /// The session's monitor of Bredvid's display driver (`--capture idd`);
-    /// only the native pipeline reads it, so [`Ffmpeg::spawn`] refuses it.
+    /// The session's monitor of Bredvid's display driver (every session
+    /// without `--output` or `--test`); only the native pipeline reads it, so
+    /// [`Ffmpeg::spawn`] refuses it.
     Driver { width: u32, height: u32 },
 }
 

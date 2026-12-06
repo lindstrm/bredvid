@@ -86,8 +86,6 @@ p { margin: 0; }
 .d.v.off { border-style: dashed; }
 .d.v.gone { border: 1px dashed var(--warn); color: var(--warn); }
 .d.v.gone .nm { color: var(--warn); }
-.d .ghost { position: absolute; left: -1px; right: -1px; top: -1px; border: 1px dashed var(--warn); border-radius: 10px; pointer-events: none; }
-.d .ghost.up { top: auto; bottom: -1px; }
 .where { position: absolute; right: 0; bottom: 14px; width: 216px; font-size: 12.5px; color: var(--faint); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .where span { color: var(--muted); }
 .where .link { font-size: 12.5px; color: var(--muted); text-align: left; }
@@ -123,10 +121,8 @@ p { margin: 0; }
 .now .sessions { grid-column: 1 / -1; grid-row: 3; display: flex; flex-direction: column; padding-left: 22px; min-width: 0; }
 .ses { display: flex; align-items: center; gap: 14px; min-height: 36px; font-size: 13px; color: var(--muted); min-width: 0; }
 .now .ses .dot { width: 7px; height: 7px; background: var(--accent); border: 0; }
-.now .ses.warn .dot { background: var(--warn); }
 .ses .nm { color: var(--ink); font-weight: 550; flex: none; max-width: 32%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ses .st { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
-.ses.warn .st { color: var(--warn); }
 .ses .mb { color: var(--ink); font-weight: 550; min-width: 8.5ch; text-align: right; flex: none; }
 .ses .mb.none { color: var(--faint); font-weight: 400; }
 .now.many .facts { color: var(--muted); } /* the lines say which device is wrong */
