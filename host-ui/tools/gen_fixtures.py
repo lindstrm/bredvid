@@ -54,7 +54,7 @@ TAB_DISPLAY = display(3, "Bredvid", "\\\\.\\DISPLAY11", 5120, 2560, 1600, (227, 
 PIXEL_DISPLAY = display(4, "Bredvid", "\\\\.\\DISPLAY12", 7680, 2410, 1080, (146, 65), virtual=True)
 
 BASE = {
-    "host": {"name": "STUDY-PC", "addresses": ["192.168.1.10"], "port": 7373, "version": "0.1.0"},
+    "host": {"name": "STUDY-PC", "addresses": ["192.168.1.10"], "port": 7373, "version": "0.2.0"},
     "server_error": None,
     "driver": {"found": True},
     "displays": [LG1, LG2],

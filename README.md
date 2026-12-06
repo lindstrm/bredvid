@@ -2,7 +2,7 @@
 
 Use an Android tablet or phone as an extra monitor for your PC, over USB or Wi-Fi, similar to Super Display.
 
-**Status:** 0.1.0, the first release ([download](https://github.com/lindstrm/bredvid/releases/latest)). Windows host, display only (touch and pen come later).
+**Status:** 0.2.0 ([download](https://github.com/lindstrm/bredvid/releases/latest)). Windows host, display only (touch and pen come later).
 
 ```
 Bredvid display driver ──> bredvid-host (the GPU's H.264 encoder) ──TCP──> Android app (MediaCodec)
