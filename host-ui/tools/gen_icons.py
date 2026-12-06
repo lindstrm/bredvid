@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Draws Bredvid's icons with the stdlib only (zlib + struct): the two-rectangle mark
-(a monitor outline and the tablet beside it, lit).
+"""Draws Bredvid's icons with the stdlib only (zlib + struct). The mark: a monitor
+outline with two smaller displays stacked beside it.
 
-  icons/icon.ico            app icon, 16-256 px (PNG-compressed entries)
+  icons/icon.ico            app icon, 16-256 px (PNG-compressed entries): mint displays on a
+                            dark rounded square
   icons/icon.png            256 px app icon
   icons/32x32.png, 128x128.png
-  icons/tray-idle.png       32 px tray icons: white outline, grey tablet
-  icons/tray-streaming.png  ... mint tablet (a device is showing this picture)
-  icons/tray-warning.png    ... amber tablet (something needs a look)
+  icons/tray-idle.png       32 px tray icons, transparent: grey displays
+  icons/tray-streaming.png  ... mint (a device is showing this picture)
+  icons/tray-warning.png    ... amber (something needs a look)
 
 Usage: python3 tools/gen_icons.py [out_dir]   (default: icons/ next to tools/)
 """
@@ -25,7 +26,8 @@ BACKGROUND = (0x12, 0x15, 0x18)
 # The mark in a 64-unit box: (x0, y0, x1, y1, corner radius).
 MONITOR = (4.0, 15.0, 38.0, 49.0, 4.0)
 MONITOR_STROKE = 4.5
-TABLET = (42.0, 19.0, 60.0, 45.0, 3.5)
+# Two smaller displays stacked beside the monitor, spanning its height.
+TABLETS = ((42.0, 15.0, 60.0, 30.0, 3.0), (42.0, 34.0, 60.0, 49.0, 3.0))
 
 
 def in_rounded(x, y, rect):
@@ -59,7 +61,7 @@ def render(size, outline, fill, background=None, scale=1.0):
                     mu = (u - 32.0) / scale + 32.0
                     mv = (v - 32.0) / scale + 32.0
                     color = None
-                    if in_rounded(mu, mv, TABLET):
+                    if any(in_rounded(mu, mv, t) for t in TABLETS):
                         color = fill
                     elif in_rounded(mu, mv, MONITOR) and not in_rounded(mu, mv, inner):
                         color = outline
