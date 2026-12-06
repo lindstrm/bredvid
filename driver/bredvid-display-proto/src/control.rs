@@ -13,9 +13,10 @@
 //! Bredvid: every verb but [`IOCTL_GET_INFO`] is also scoped to the Windows user the request
 //! came from, which the driver reads from the request's own security context (client
 //! impersonation), not from its bytes. A request whose user can't be read is refused with
-//! `STATUS_ACCESS_DENIED`, and so is one that names a monitor another user added; a monitor
-//! of the same user added by another process is still `STATUS_NOT_FOUND`. A named ring's
-//! objects admit only that user ([`ring_object_sddl`]). Nothing on the wire changed for it.
+//! `STATUS_ACCESS_DENIED`. One that names a monitor another user added is `STATUS_NOT_FOUND`,
+//! as is a monitor of the same user added by another process, so a caller can't tell whether
+//! another user's exists. A named ring's objects admit only that user
+//! ([`ring_object_sddl`]). Nothing on the wire changed for it.
 
 use crate::modes;
 #[cfg(test)]
@@ -126,8 +127,7 @@ pub mod status {
     pub const WIN32_TIMEOUT: u32 = 121;
     /// `ERROR_NOT_SUPPORTED`: the driver lacks the verb.
     pub const WIN32_NOT_SUPPORTED: u32 = 50;
-    /// `ERROR_ACCESS_DENIED` (Bredvid): the driver couldn't read which user sent the request,
-    /// or the monitor it names belongs to another user.
+    /// `ERROR_ACCESS_DENIED` (Bredvid): the driver couldn't read which user sent the request.
     pub const WIN32_ACCESS_DENIED: u32 = 5;
 }
 

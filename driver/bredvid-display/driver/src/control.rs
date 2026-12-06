@@ -9,8 +9,10 @@
 //!
 //! Bredvid: every verb but `IOCTL_GET_INFO` is also scoped to the calling user, whose SID
 //! [`crate::caller::user_sid`] reads from the request's own security context. A request whose
-//! user can't be read is refused with `STATUS_ACCESS_DENIED` (fail closed), and so is one that
-//! names a monitor another user added; a named ring's objects admit only the requesting user.
+//! user can't be read is refused with `STATUS_ACCESS_DENIED` (fail closed). One that names a
+//! monitor another user added gets `STATUS_NOT_FOUND`, as for any monitor that isn't the
+//! caller's, so it can't tell whether another user's exists. A named ring's objects admit only
+//! the requesting user.
 //!
 //! Bredvid: no verb takes a handle value from the caller. Rubylight's `IOCTL_SET_FRAME_RING`,
 //! `IOCTL_SET_FENCE_RING` and `IOCTL_SET_HARDWARE_CURSOR` adopted whatever handles their
@@ -72,7 +74,7 @@ pub unsafe fn dispatch(request: WDFREQUEST, ioctl_code: u32) {
             if crate::monitor::remove_monitor(owner, sid, s) {
                 STATUS_SUCCESS
             } else {
-                crate::monitor::refused(sid, s)
+                STATUS_NOT_FOUND
             }
         }),
         control::IOCTL_UPDATE_MODES => {
@@ -98,7 +100,7 @@ pub unsafe fn dispatch(request: WDFREQUEST, ioctl_code: u32) {
             if s == 0 || crate::monitor::alive(owner, sid, s) {
                 STATUS_SUCCESS
             } else {
-                crate::monitor::refused(sid, s)
+                STATUS_NOT_FOUND
             }
         }),
         control::IOCTL_SET_RENDER_ADAPTER => {
@@ -152,7 +154,7 @@ pub unsafe fn dispatch(request: WDFREQUEST, ioctl_code: u32) {
             match read(&request, SessionRequest::SIZE, SessionRequest::decode) {
                 Ok(r) => match crate::monitor::find_session(owner, sid, r.session_id) {
                     Some(m) => reply_with(request, &m.status().encode()),
-                    None => request.complete(crate::monitor::refused(sid, r.session_id)),
+                    None => request.complete(STATUS_NOT_FOUND),
                 },
                 Err(st) => request.complete(st),
             }
@@ -262,7 +264,7 @@ fn add(owner: u32, sid: &str, request: Request) {
 /// driver owns every object it made, so on any failure they close again.
 fn create_named_ring(owner: u32, sid: &str, request: Request, req: &CreateNamedRingRequest) {
     let Some(monitor) = crate::monitor::find_session(owner, sid, req.session_id) else {
-        request.complete(crate::monitor::refused(sid, req.session_id));
+        request.complete(STATUS_NOT_FOUND);
         return;
     };
     let luid = windows::Win32::Foundation::LUID {

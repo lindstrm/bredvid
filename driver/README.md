@@ -121,15 +121,18 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    - a monitor records the user whose `IOCTL_ADD` made it, and every later verb on it
      (`QUERY_MONITOR`, `HEARTBEAT`, `CREATE_NAMED_RING`, `REMOVE`, `UPDATE_MODES`, the ring
      clears, `CLEAR_ALL`) must come from the same process *and* the same user. A request that
-     names a monitor another user added gets `STATUS_ACCESS_DENIED`, a recycled process id
-     included; the same user's other processes still get `STATUS_NOT_FOUND`, as before.
+     names a monitor another user added gets `STATUS_NOT_FOUND`, a recycled process id
+     included, just as the same user's other processes do: nobody learns whether another
+     user's monitor exists.
    - each named ring's objects admit SYSTEM and that user only (point 3). There is no
      administrators ACE: an elevated host of the same user is covered by the user's ACE, and
      an administrator can take the frames with privileges whatever the DACL says.
    - a request whose user can't be read is refused with `STATUS_ACCESS_DENIED` (fail closed),
-     and the driver log says why. Only `IOCTL_GET_INFO`, which tells nothing about anyone,
-     answers without a user. The host turns the refusal into "Bredvid's display driver refused
-     the request: it couldn't confirm which Windows user sent it".
+     and the driver log says why. Of the verbs Bredvid's host sends, no other answer has that
+     status. Only
+     `IOCTL_GET_INFO`, which tells nothing about anyone, answers without a user. The host
+     turns the refusal into "Bredvid's display driver refused the request: it couldn't
+     confirm which Windows user sent it".
 
    The heartbeat reap is unchanged: a host that stops sending loses its monitors after 10 s,
    and all of them when its last handle closes. Nothing on the wire changed, so the protocol

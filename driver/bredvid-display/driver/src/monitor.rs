@@ -609,7 +609,7 @@ pub fn update_monitor_modes(
     refresh_mhz: u32,
 ) -> NTSTATUS {
     let Some(m) = registry::find(|m| m.is_callers(owner, sid) && m.session_id == session_id) else {
-        return refused(sid, session_id);
+        return crate::STATUS_NOT_FOUND;
     };
     let Some(object) = m.object().filter(|_| m.arrived()) else {
         return crate::STATUS_NOT_FOUND;
@@ -704,24 +704,11 @@ pub fn alive(owner: u32, sid: &str, session_id: u64) -> bool {
     find_session(owner, sid, session_id).is_some()
 }
 
-/// Bredvid: the status for a verb from user `sid` that found no monitor of its own for
-/// `session_id`. `STATUS_ACCESS_DENIED` when a monitor of that session belongs to another user
-/// (whichever process id asks: a recycled one included), so the refusal says so;
-/// `STATUS_NOT_FOUND` otherwise, as before (gone, or the same user's other process).
-pub fn refused(sid: &str, session_id: u64) -> NTSTATUS {
-    if registry::find(|m| m.session_id == session_id && m.owner_sid != sid).is_some() {
-        dbglog!("[bvdd] session {session_id:#x} belongs to another user; refused");
-        crate::STATUS_ACCESS_DENIED
-    } else {
-        crate::STATUS_NOT_FOUND
-    }
-}
-
 /// Drop `owner`'s ring for `session_id` and wait until the swap-chain worker has drained
 /// GPU reads and released it.
 pub fn clear_frame_ring(owner: u32, sid: &str, session_id: u64) -> NTSTATUS {
     let Some(monitor) = find_session(owner, sid, session_id) else {
-        return refused(sid, session_id);
+        return crate::STATUS_NOT_FOUND;
     };
     let Some((ring, seq)) = monitor.take_ring_with_seq() else {
         return crate::STATUS_NOT_FOUND;
@@ -744,7 +731,7 @@ pub fn clear_frame_ring_generation(
     generation: u32,
 ) -> NTSTATUS {
     let Some(monitor) = find_session(owner, sid, session_id) else {
-        return refused(sid, session_id);
+        return crate::STATUS_NOT_FOUND;
     };
     let Some((ring, seq)) = monitor.take_ring_generation_with_seq(generation) else {
         return crate::STATUS_NOT_FOUND;
