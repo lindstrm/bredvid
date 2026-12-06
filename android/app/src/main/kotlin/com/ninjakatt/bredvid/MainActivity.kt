@@ -1,4 +1,4 @@
-package fyi.jocke.bredvid
+package com.ninjakatt.bredvid
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -933,7 +933,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
 
     companion object {
         /** Set by the PC's USB watcher (host/src/usb.rs) when it opens the app. */
-        const val EXTRA_HOST = "fyi.jocke.bredvid.HOST"
+        const val EXTRA_HOST = "com.ninjakatt.bredvid.HOST"
         private const val SCAN_INTERVAL_MS = 2000L
         /** A few scans' worth, so one lost reply right at launch doesn't cost the auto-connect. */
         private const val AUTO_CONNECT_WINDOW_MS = 8000L

@@ -1,4 +1,4 @@
-package fyi.jocke.bredvid
+package com.ninjakatt.bredvid
 
 /**
  * Which view the app shows when: decided without any Android classes, so it

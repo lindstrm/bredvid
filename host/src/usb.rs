@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-const APP: &str = "fyi.jocke.bredvid/.MainActivity";
+const APP: &str = "com.ninjakatt.bredvid/.MainActivity";
 /// Intent extra telling the app where to connect; see MainActivity.
-const EXTRA_HOST: &str = "fyi.jocke.bredvid.HOST";
+const EXTRA_HOST: &str = "com.ninjakatt.bredvid.HOST";
 const POLL: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, PartialEq)]
