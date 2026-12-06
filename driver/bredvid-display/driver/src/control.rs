@@ -21,7 +21,6 @@ use bredvid_display_proto::control::{
 use bredvid_display_proto::{PROTOCOL_VERSION, modes, ring};
 use wdk_sys::{NTSTATUS, WDFREQUEST};
 
-use crate::frame_ring::RingHandles;
 use crate::wdf::Request;
 use crate::{
     STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER, STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED,
@@ -222,9 +221,6 @@ fn add(owner: u32, request: Request) {
                 adapter_luid_high: luid_high,
                 target_id,
                 monitor_id,
-                // This WUDFHost, where Rubylight's host duplicated ring handles; Bredvid's
-                // host doesn't use it. It is ours alone (`ProcessSharingDisabled`).
-                wudf_pid: std::process::id(),
             };
             reply_with(request, &reply.encode());
         }
@@ -233,9 +229,9 @@ fn add(owner: u32, request: Request) {
 }
 
 /// `IOCTL_CREATE_NAMED_RING` (Bredvid): create a keyed-mutex ring as named objects on the
-/// requested adapter ([`crate::named_ring`]), adopt it for the caller's monitor and reply with
-/// the nonce its names derive from. The driver owns every object it made: on any failure they
-/// are closed again.
+/// requested adapter ([`crate::named_ring`]), give it to the caller's monitor and reply with
+/// the nonce its names derive from. The driver owns every object it made, so on any failure
+/// they close again.
 fn create_named_ring(owner: u32, request: Request, req: &CreateNamedRingRequest) {
     let Some(monitor) = crate::monitor::find_session(owner, req.session_id) else {
         request.complete(STATUS_NOT_FOUND);
@@ -254,19 +250,11 @@ fn create_named_ring(owner: u32, request: Request, req: &CreateNamedRingRequest)
         request.complete(STATUS_INVALID_PARAMETER);
         return;
     };
-    let created = match crate::named_ring::create(req, &device.device) {
+    let (nonce, handles) = match crate::named_ring::create(req, &device.device) {
         Ok(created) => created,
         Err(e) => {
             dbglog!("[bvdd] CREATE_NAMED_RING: creating the ring failed: {e:?}");
             request.complete(crate::STATUS_INSUFFICIENT_RESOURCES);
-            return;
-        }
-    };
-    let handles = match RingHandles::adopt(&created.request) {
-        Ok(h) => h,
-        Err(st) => {
-            crate::named_ring::close(&created.request);
-            request.complete(st);
             return;
         }
     };
@@ -282,10 +270,7 @@ fn create_named_ring(owner: u32, request: Request, req: &CreateNamedRingRequest)
                 req.format
             );
             drop(displaced);
-            let reply = CreateNamedRingReply {
-                nonce: created.nonce,
-            };
-            reply_with(request, &reply.encode());
+            reply_with(request, &CreateNamedRingReply { nonce }.encode());
         }
         Err(handles) => {
             // Torn down meanwhile: these handles are ours, so they close here.

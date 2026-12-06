@@ -3,19 +3,17 @@
 //! namespace, and the host opens them by name.
 //!
 //! Why: Rubylight's host runs as a service and duplicates the handles it created into the
-//! driver's WUDFHost. Bredvid's host is an ordinary program
-//! run by the logged-in user, who may not open WUDFHost (LocalService) with
-//! `PROCESS_DUP_HANDLE`, and may not create a section in the global namespace. The driver
-//! can do both: it runs in session 0, where `Global\` needs no privilege. It names every
-//! object after a random nonce it returns in the reply, gives each the security descriptor
-//! [`RING_OBJECT_SDDL`], and then adopts its own handles as the keyed-mutex
-//! [`super::SetFrameRingRequest`] that [`CreateNamedRingRequest`]'s shape describes. The ring
-//! logic, the header and the keyed-mutex hand-over are Rubylight's.
+//! driver's WUDFHost. Bredvid's host is an ordinary program run by the logged-in user, who
+//! may not open WUDFHost (LocalService) with `PROCESS_DUP_HANDLE`, and may not create a
+//! section in the global namespace. The driver can do both: it runs in session 0, where
+//! `Global\` needs no privilege. It names every object after a random nonce it returns in
+//! the reply and gives each the security descriptor [`RING_OBJECT_SDDL`]. The ring logic,
+//! the header and the keyed-mutex hand-over are Rubylight's.
 
 use alloc::string::String;
 use core::fmt::Write as _;
 
-use super::{Reader, SetFrameRingRequest, WireError, Writer};
+use super::{Reader, WireError, Writer};
 use crate::{modes, ring};
 
 /// The security descriptor of every named ring object: full access for SYSTEM and
@@ -66,12 +64,12 @@ pub fn ring_object_name(nonce: &[u8; 16], object: RingObject) -> String {
     name
 }
 
-/// [`super::IOCTL_CREATE_NAMED_RING`] input: the ring a keyed-mutex
-/// [`SetFrameRingRequest`] would describe, without handles.
+/// [`super::IOCTL_CREATE_NAMED_RING`] input: the shape of the keyed-mutex ring to create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CreateNamedRingRequest {
     pub session_id: u64,
-    /// Non-zero and new for every ring of this monitor, as [`SetFrameRingRequest::generation`].
+    /// Non-zero and new for every ring of this monitor. It is stamped into each publish
+    /// token, so a frame an old ring left behind is never read from the new one.
     pub generation: u32,
     pub slot_count: u32,
     pub width: u32,
@@ -143,38 +141,6 @@ impl CreateNamedRingRequest {
             return Err(WireError::Invalid("adapter"));
         }
         Ok(())
-    }
-
-    /// The keyed-mutex ring request the driver adopts once it has created the objects:
-    /// `header_section`, `event` and `textures[..slot_count]` are its own handle values.
-    #[must_use]
-    pub fn frame_ring_request(
-        &self,
-        header_section: u64,
-        event: u64,
-        textures: &[u64],
-    ) -> SetFrameRingRequest {
-        let mut slots = [0; ring::MAX_SLOTS];
-        for (slot, &texture) in slots
-            .iter_mut()
-            .zip(textures.iter().take(self.slot_count as usize))
-        {
-            *slot = texture;
-        }
-        SetFrameRingRequest {
-            session_id: self.session_id,
-            generation: self.generation,
-            slot_count: self.slot_count,
-            width: self.width,
-            height: self.height,
-            format: self.format,
-            header_bytes: ring::SECTION_BYTES as u32,
-            adapter_luid_low: self.adapter_luid_low,
-            adapter_luid_high: self.adapter_luid_high,
-            header_section,
-            event,
-            textures: slots,
-        }
     }
 }
 

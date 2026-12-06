@@ -70,8 +70,9 @@ pub const fn guid_fields(g: u128) -> (u32, u16, u16, [u8; 8]) {
 pub const HARDWARE_ID: &str = r"Root\BredvidDisplay";
 
 /// Bumped on any incompatible change to either plane. Host and driver ship together, so the
-/// host refuses a driver whose [`control::InfoReply::protocol_version`] differs.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// host refuses a driver whose [`control::InfoReply::protocol_version`] differs. 2: Rubylight's
+/// handle-taking IOCTLs are gone and [`control::AddReply`] no longer carries a WUDFHost pid.
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[cfg(test)]
 mod tests {

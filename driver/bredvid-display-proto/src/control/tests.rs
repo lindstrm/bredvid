@@ -135,7 +135,7 @@ fn replies_round_trip() {
     assert!(info.compatible());
     assert!(
         !InfoReply {
-            protocol_version: 2,
+            protocol_version: crate::PROTOCOL_VERSION + 1,
             ..info
         }
         .compatible()
@@ -152,10 +152,14 @@ fn replies_round_trip() {
         adapter_luid_high: -2,
         target_id: 262,
         monitor_id: 3,
-        wudf_pid: 4242,
     };
     let bytes = add.encode();
     assert_eq!(bytes[4..8], (-2i32).to_le_bytes());
+    assert_eq!(
+        bytes[16..32],
+        [0; 16],
+        "reserved, the old WUDFHost pid included"
+    );
     assert_eq!(AddReply::decode(&bytes), Ok(add));
     assert!(
         AddReply::decode(
@@ -240,94 +244,6 @@ fn small_requests_round_trip_and_validate() {
     );
 }
 
-fn ring_request() -> SetFrameRingRequest {
-    let mut textures = [0; ring::MAX_SLOTS];
-    textures[..3].copy_from_slice(&[0x104, 0x108, 0x10C]);
-    SetFrameRingRequest {
-        session_id: 0x6000_0000_0000_0042,
-        generation: 2,
-        slot_count: 3,
-        width: 1920,
-        height: 1080,
-        format: ring::FORMAT_BGRA8,
-        header_bytes: ring::SECTION_BYTES as u32,
-        adapter_luid_low: 0xC0FFEE,
-        adapter_luid_high: 0,
-        header_section: 0x200,
-        event: 0x204,
-        textures,
-    }
-}
-
-#[test]
-fn frame_ring_request_lists_its_handles() {
-    let handles: Vec<u64> = ring_request().handles().collect();
-    assert_eq!(handles, [0x200, 0x204, 0x104, 0x108, 0x10C]);
-}
-
-#[test]
-fn frame_ring_request_refuses_inconsistent_rings() {
-    let good = ring_request();
-    let mut gap = good;
-    gap.textures[1] = 0;
-    let mut extra = good;
-    extra.textures[5] = 0x300;
-    let cases = [
-        (
-            SetFrameRingRequest {
-                generation: 0,
-                ..good
-            },
-            "generation",
-        ),
-        (
-            SetFrameRingRequest {
-                generation: 1 << 24,
-                ..good
-            },
-            "generation",
-        ),
-        (
-            SetFrameRingRequest {
-                slot_count: 1,
-                ..good
-            },
-            "slot count",
-        ),
-        (
-            SetFrameRingRequest {
-                slot_count: 9,
-                ..good
-            },
-            "slot count",
-        ),
-        (SetFrameRingRequest { width: 0, ..good }, "size"),
-        (SetFrameRingRequest { format: 28, ..good }, "format"),
-        (
-            SetFrameRingRequest {
-                header_bytes: 64,
-                ..good
-            },
-            "header size",
-        ),
-        (SetFrameRingRequest { event: 0, ..good }, "handle"),
-        (gap, "textures"),
-        (extra, "textures"),
-    ];
-    for (bad, field) in cases {
-        assert_eq!(bad.validate(), Err(WireError::Invalid(field)), "{field}");
-    }
-    // FP16 is the HDR desktop's format.
-    assert!(
-        SetFrameRingRequest {
-            format: ring::FORMAT_RGBA16F,
-            ..good
-        }
-        .validate()
-        .is_ok()
-    );
-}
-
 #[test]
 fn capabilities_are_distinct_bits() {
     let caps = [CAP_HDR, CAP_UPDATE_MODES, CAP_SCOPED_CLEAR, CAP_NAMED_RING];
@@ -367,7 +283,7 @@ fn named_ring_request_round_trips_at_fixed_offsets() {
 }
 
 #[test]
-fn named_ring_request_refuses_what_a_frame_ring_would() {
+fn named_ring_request_refuses_bad_rings() {
     let bad = |edit: fn(&mut CreateNamedRingRequest)| {
         let mut r = named_ring_request();
         edit(&mut r);
@@ -385,19 +301,6 @@ fn named_ring_request_refuses_what_a_frame_ring_would() {
     let mut reserved = named_ring_request().encode();
     reserved[36] = 1;
     assert!(CreateNamedRingRequest::decode(&reserved).is_err());
-}
-
-#[test]
-fn named_ring_becomes_a_valid_keyed_mutex_ring() {
-    let r = named_ring_request();
-    let ring = r.frame_ring_request(0x40, 0x44, &[0x50, 0x54, 0x58, 0x5c, 0x60]);
-    assert_eq!(ring.header_bytes as usize, ring::SECTION_BYTES);
-    assert_eq!(ring.textures[..5], [0x50, 0x54, 0x58, 0x5c, 0]);
-    assert_eq!(ring.validate(), Ok(()));
-    assert_eq!(
-        (ring.width, ring.height, ring.generation),
-        (r.width, r.height, r.generation)
-    );
 }
 
 #[test]

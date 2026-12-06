@@ -16,7 +16,7 @@ use crate::ring;
 
 mod frame_ring;
 mod named_ring;
-pub use frame_ring::{ClearFrameRingRequest, SetFrameRingRequest};
+pub use frame_ring::ClearFrameRingRequest;
 pub use named_ring::{
     CreateNamedRingReply, CreateNamedRingRequest, RING_OBJECT_PREFIX, RING_OBJECT_SDDL, RingObject,
     ring_object_name,
@@ -366,9 +366,8 @@ pub struct AddReply {
     pub target_id: u32,
     /// The id the monitor took.
     pub monitor_id: u32,
-    /// The WUDFHost process the frame-ring handles are duplicated into. Per ADD, so a
-    /// restarted WUDFHost cannot leave the host duplicating into a dead process.
-    pub wudf_pid: u32,
+    // Bytes 16..20 were Rubylight's WUDFHost pid, for a host that duplicates ring handles
+    // into it; Bredvid's doesn't, so they are reserved.
 }
 
 impl AddReply {
@@ -381,7 +380,7 @@ impl AddReply {
             .i32(self.adapter_luid_high)
             .u32(self.target_id)
             .u32(self.monitor_id)
-            .u32(self.wudf_pid)
+            .u32(0)
             .u32(0)
             .u64(0)
             .finish()
@@ -394,9 +393,8 @@ impl AddReply {
             adapter_luid_high: r.i32(),
             target_id: r.u32(),
             monitor_id: r.u32(),
-            wudf_pid: r.u32(),
         };
-        if reply.target_id == 0 || reply.wudf_pid == 0 {
+        if reply.target_id == 0 {
             return Err(WireError::Invalid("arrival"));
         }
         Ok(reply)

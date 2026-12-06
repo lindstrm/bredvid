@@ -4,26 +4,19 @@
 //! Bredvid's host runs as the logged-in user, so it cannot duplicate handles into this
 //! WUDFHost (LocalService) the way Rubylight's service-hosted host does for its
 //! `IOCTL_SET_FRAME_RING` (which Bredvid's copy dropped). Instead the driver creates the ring
-//! here: a header section, an
-//! event and keyed-mutex textures on the adapter the host names (the one rendering the
-//! monitor), each a named object in the global namespace (`Global\` needs no privilege in
+//! here: a header section, an event and keyed-mutex textures on the adapter the host names
+//! (the one rendering the monitor), each a named object in the global namespace (`Global\` needs no privilege in
 //! session 0, where WUDFHost runs) with the security descriptor `RING_OBJECT_SDDL`, which
 //! admits interactive users. The host opens them by the names `ring_object_name` derives
-//! from the random nonce in the reply. The handles created here then go through
-//! `RingHandles::adopt`.
-//!
-//! Only `windows` and the proto crate are used, so this file can be type-checked outside the
-//! WDK build.
-
-use core::sync::atomic::AtomicU64;
+//! from the random nonce in the reply. Every handle is owned from the moment it exists, so
+//! a step that fails closes what came before it, and the finished ring is a `RingHandles`.
 
 use bredvid_display_proto::control::{
-    CreateNamedRingRequest, RING_OBJECT_SDDL, RingObject, SetFrameRingRequest, ring_object_name,
+    CreateNamedRingRequest, RING_OBJECT_SDDL, RingObject, ring_object_name,
 };
-use bredvid_display_proto::ring::{self, Header, Layout};
+use bredvid_display_proto::ring;
 use windows::Win32::Foundation::{
-    CloseHandle, E_FAIL, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
-    LocalFree,
+    E_FAIL, ERROR_ALREADY_EXISTS, GetLastError, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
@@ -40,35 +33,12 @@ use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BC
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE,
-    UnmapViewOfFile,
 };
 use windows::Win32::System::Threading::CreateEventW;
 use windows::core::{Error, HSTRING, Interface, Result};
 
-/// A named ring just created: the nonce its names derive from, and the keyed-mutex ring
-/// request carrying this process's handle values, for `RingHandles::adopt`.
-pub struct Created {
-    pub nonce: [u8; 16],
-    pub request: SetFrameRingRequest,
-}
-
-/// Handles closed on drop unless [`Owned::keep`] hands them on.
-struct Owned(Vec<HANDLE>);
-
-impl Owned {
-    fn keep(mut self) {
-        self.0.clear();
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        for &h in &self.0 {
-            // SAFETY: each handle was created in `create` and is closed only here.
-            let _ = unsafe { CloseHandle(h) };
-        }
-    }
-}
+use crate::frame_ring::RingHandles;
+use crate::worker::{OwnedHandle, OwnedView};
 
 /// [`RING_OBJECT_SDDL`] as a security descriptor, freed on drop.
 struct Descriptor(PSECURITY_DESCRIPTOR);
@@ -117,50 +87,19 @@ fn fresh() -> Result<()> {
     Ok(())
 }
 
-/// Lay out the header, which Rubylight's host did before handing a ring over.
-fn init_header(section: HANDLE, req: &CreateNamedRingRequest) -> Result<()> {
-    // SAFETY: `section` is the live section just created, at least HEADER_BYTES long.
-    let view = unsafe {
-        MapViewOfFile(
-            section,
-            FILE_MAP_READ | FILE_MAP_WRITE,
-            0,
-            0,
-            ring::HEADER_BYTES,
-        )
-    };
-    if view.Value.is_null() {
-        return Err(Error::from_win32());
-    }
-    // The view is page-aligned and HEADER_BYTES long; AtomicU64 has u64's layout.
-    #[allow(clippy::cast_ptr_alignment)]
-    let words = view.Value.cast::<AtomicU64>().cast_const();
-    // SAFETY: as above; the slice is dropped before the view is unmapped below.
-    let words = unsafe { core::slice::from_raw_parts(words, ring::HEADER_WORDS) };
-    if let Some(header) = Header::new(words) {
-        header.init(Layout {
-            slot_count: req.slot_count,
-            width: req.width,
-            height: req.height,
-            format: req.format,
-            generation: req.generation,
-        });
-    }
-    // SAFETY: our own view, mapped above and unmapped once.
-    let _ = unsafe { UnmapViewOfFile(view) };
-    Ok(())
-}
-
-/// Create the ring `req` describes on `device` (which must be on `req`'s adapter). On error
-/// nothing created here stays open.
-pub fn create(req: &CreateNamedRingRequest, device: &ID3D11Device) -> Result<Created> {
+/// Create the ring `req` describes on `device` (which must be on `req`'s adapter) and return
+/// the nonce its names derive from with the ring itself. On error nothing created here stays
+/// open.
+pub fn create(
+    req: &CreateNamedRingRequest,
+    device: &ID3D11Device,
+) -> Result<([u8; 16], RingHandles)> {
     let mut nonce = [0u8; 16];
     // SAFETY: fills the live local buffer from the system RNG.
     unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok()?;
     let descriptor = Descriptor::new()?;
     let sa = descriptor.attributes();
     let name = |object| HSTRING::from(ring_object_name(&nonce, object).as_str());
-    let mut owned = Owned(Vec::with_capacity(2 + req.slot_count as usize));
 
     // SAFETY: a new pagefile-backed section; `sa` and the name outlive the call.
     let section = unsafe {
@@ -173,14 +112,30 @@ pub fn create(req: &CreateNamedRingRequest, device: &ID3D11Device) -> Result<Cre
             &name(RingObject::Header),
         )
     }?;
-    owned.0.push(section);
+    // SAFETY: the section just created, which nothing else closes.
+    let section = unsafe { OwnedHandle::from_raw(section) };
     fresh()?;
-    init_header(section, req)?;
+    // SAFETY: `section` is live and SECTION_BYTES long, at least HEADER_BYTES.
+    let base = unsafe {
+        MapViewOfFile(
+            section.as_raw(),
+            FILE_MAP_READ | FILE_MAP_WRITE,
+            0,
+            0,
+            ring::HEADER_BYTES,
+        )
+    };
+    if base.Value.is_null() {
+        return Err(Error::from_win32());
+    }
+    // SAFETY: `base` is the one view of `section`, mapped just above.
+    let view = unsafe { OwnedView::from_raw(base.Value, section) };
 
     // Auto-reset: the host takes the newest frame per wake-up.
     // SAFETY: a new event; `sa` and the name outlive the call.
     let event = unsafe { CreateEventW(Some(&sa), false, false, &name(RingObject::Event)) }?;
-    owned.0.push(event);
+    // SAFETY: the event just created, which nothing else closes.
+    let event = unsafe { OwnedHandle::from_raw(event) };
     fresh()?;
 
     let desc = D3D11_TEXTURE2D_DESC {
@@ -206,7 +161,7 @@ pub fn create(req: &CreateNamedRingRequest, device: &ID3D11Device) -> Result<Cre
         unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
         let resource: IDXGIResource1 = texture.ok_or_else(|| Error::from(E_FAIL))?.cast()?;
         // The NT handle keeps the texture alive once `resource` drops; the worker opens it
-        // with OpenSharedResource1 like a host's.
+        // with OpenSharedResource1.
         // SAFETY: `sa` and the name outlive the call.
         let handle = unsafe {
             resource.CreateSharedHandle(
@@ -215,22 +170,8 @@ pub fn create(req: &CreateNamedRingRequest, device: &ID3D11Device) -> Result<Cre
                 &name(RingObject::Texture(slot)),
             )
         }?;
-        owned.0.push(handle);
-        textures.push(handle.0 as usize as u64);
+        // SAFETY: the shared handle just created, which nothing else closes.
+        textures.push(unsafe { OwnedHandle::from_raw(handle) });
     }
-    let request = req.frame_ring_request(
-        section.0 as usize as u64,
-        event.0 as usize as u64,
-        &textures,
-    );
-    owned.keep();
-    Ok(Created { nonce, request })
-}
-
-/// Close the handles of a [`Created`] ring that was not adopted after all.
-pub fn close(request: &SetFrameRingRequest) {
-    for h in request.handles() {
-        // SAFETY: handles `create` made and nobody adopted, closed once here.
-        let _ = unsafe { CloseHandle(HANDLE(h as usize as *mut core::ffi::c_void)) };
-    }
+    Ok((nonce, RingHandles::new(req, view, event, textures)))
 }

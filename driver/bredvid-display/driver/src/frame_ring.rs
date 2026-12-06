@@ -2,8 +2,8 @@
 //! `IOCTL_CREATE_NAMED_RING` created, and the textures opened from them on the rendering
 //! device.
 //!
-//! [`RingHandles`] is adopted right after `crate::named_ring::create`: it maps the header and
-//! takes ownership of every handle, or takes none of them. [`OpenRing`] is built by the
+//! `crate::named_ring::create` hands the objects it made to [`RingHandles`], which lays out
+//! the header and owns them from then on. [`OpenRing`] is built by the
 //! swap-chain worker on its own device, because only that device can copy the swap chain's
 //! surface into the textures, and is rebuilt when the ring or the device changes. Each texture
 //! goes back and forth with its keyed mutex.
@@ -11,15 +11,13 @@
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use bredvid_display_proto::control::SetFrameRingRequest;
-use bredvid_display_proto::ring::{self, Claim, Header, Picker, SlotMeta, Token};
-use wdk_sys::NTSTATUS;
-use windows::Win32::Foundation::{HANDLE, LUID};
+use bredvid_display_proto::control::CreateNamedRingRequest;
+use bredvid_display_proto::ring::{self, Claim, Header, Layout, Picker, SlotMeta, Token};
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_TEXTURE2D_DESC, ID3D11Device1, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIKeyedMutex;
-use windows::Win32::System::Memory::{FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile};
 use windows::Win32::System::Threading::SetEvent;
 use windows::core::Interface;
 
@@ -46,44 +44,17 @@ pub struct RingHandles {
     picker: Mutex<Picker>,
 }
 
-fn handle(value: u64) -> HANDLE {
-    HANDLE(value as usize as *mut core::ffi::c_void)
-}
-
 impl RingHandles {
-    /// Adopt the handles of a ring `crate::named_ring::create` just made (a validated
-    /// request carrying this process's own handle values). The header is mapped first, and
-    /// only a mapping that succeeds adopts anything: on `Err` no handle is owned (or closed)
-    /// here, and the caller closes them all.
-    pub fn adopt(req: &SetFrameRingRequest) -> Result<Self, NTSTATUS> {
-        let section = handle(req.header_section);
-        // SAFETY: `section` is the section `named_ring::create` made in this process. A value
-        // that is not a section of at least HEADER_BYTES fails the call and maps nothing.
-        let base = unsafe {
-            MapViewOfFile(
-                section,
-                FILE_MAP_READ | FILE_MAP_WRITE,
-                0,
-                0,
-                ring::HEADER_BYTES,
-            )
-        };
-        if base.Value.is_null() {
-            dbglog!("[bvdd] frame ring: header section did not map; nothing adopted");
-            return Err(crate::STATUS_INVALID_PARAMETER);
-        }
-        // From here on every handle in the request belongs to `RingHandles`.
-        // SAFETY: `base` is the one view of `section` just mapped, and nobody else closes the
-        // section handle.
-        let view = unsafe { OwnedView::from_raw(base.Value, OwnedHandle::from_raw(section)) };
-        // SAFETY: handed over with the request, as above.
-        let event = unsafe { OwnedHandle::from_raw(handle(req.event)) };
+    /// The ring `req` describes, made of the objects `crate::named_ring::create` created:
+    /// `view` maps the header section, and `textures` holds `req.slot_count` shared handles.
+    /// Lays out the header for the host and marks it waiting.
+    pub fn new(
+        req: &CreateNamedRingRequest,
+        view: OwnedView,
+        event: OwnedHandle,
+        textures: Vec<OwnedHandle>,
+    ) -> Self {
         let slot_count = req.slot_count as usize;
-        let textures = req.textures[..slot_count]
-            .iter()
-            // SAFETY: handed over with the request, as above.
-            .map(|&h| unsafe { OwnedHandle::from_raw(handle(h)) })
-            .collect();
         let handles = Self {
             generation: req.generation,
             slot_count,
@@ -99,8 +70,16 @@ impl RingHandles {
             textures,
             picker: Mutex::new(Picker::new(slot_count)),
         };
-        handles.header().set_status(ring::STATUS_WAITING, 0);
-        Ok(handles)
+        let header = handles.header();
+        header.init(Layout {
+            slot_count: req.slot_count,
+            width: req.width,
+            height: req.height,
+            format: req.format,
+            generation: req.generation,
+        });
+        header.set_status(ring::STATUS_WAITING, 0);
+        handles
     }
 
     pub fn header(&self) -> Header<'_> {

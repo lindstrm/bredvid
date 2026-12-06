@@ -73,9 +73,8 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGWGX;;;IU)`: interactive users may open them but not
    change their DACL or owner (`GX` is what gives the event `SYNCHRONIZE`). WUDFHost runs in
    session 0, where `Global\` needs no privilege. It initialises the header as a host would
-   and passes its own handles through Rubylight's `RingHandles::adopt` and
-   `Monitor::set_ring`, so the swap-chain worker and the keyed-mutex hand-over are exactly
-   Rubylight's. The reply carries the nonce; the host opens the objects by name
+   and hands the objects straight to `RingHandles` and `Monitor::set_ring`, so the swap-chain
+   worker and the keyed-mutex hand-over are exactly Rubylight's. The reply carries the nonce; the host opens the objects by name
    (`OpenFileMapping`, `OpenEvent`, `ID3D11Device1::OpenSharedResourceByName`).
 4. **No verb takes a handle from the caller.** Rubylight's `IOCTL_SET_FRAME_RING`,
    `IOCTL_SET_FENCE_RING` and `IOCTL_SET_HARDWARE_CURSOR` take raw handle values and adopt
@@ -85,7 +84,8 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    aim the driver at handles WUDFHost already holds (another monitor's ring), which it would
    then write into and close. Bredvid's host never used them, so they are gone, together with
    the fence ring and the hardware cursor code only they reached; their numbers answer
-   `STATUS_NOT_SUPPORTED`.
+   `STATUS_NOT_SUPPORTED`. `IOCTL_ADD`'s reply no longer carries WUDFHost's pid, which
+   Rubylight's host duplicated handles into, and the protocol version is 2.
 5. **Build.** `driver/build.rs` no longer compiles Rubylight's VERSIONINFO resource: it came
    from a file outside the driver's directory and existed for SignPath. The version is the
    INF's `DriverVer`. The windows crate gets `Win32_Security_Authorization` and
