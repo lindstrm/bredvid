@@ -2,7 +2,7 @@
 
 Use an Android tablet or phone as an extra monitor for your PC, over USB or Wi-Fi, similar to Super Display.
 
-**Status:** milestone 1, a spike. Windows host, display only (touch and pen come later).
+**Status:** 0.1.0, the first release ([download](https://github.com/lindstrm/bredvid/releases/latest)). Windows host, display only (touch and pen come later).
 
 ```
 Bredvid display driver ──> bredvid-host (the GPU's H.264 encoder) ──TCP──> Android app (MediaCodec)
@@ -18,7 +18,7 @@ Bredvid display driver ──> bredvid-host (the GPU's H.264 encoder) ──TCP�
 
 ## Install on Windows
 
-`bredvid-setup-<version>.exe` sets up the PC side in one go, with one UAC prompt (it needs administrator rights for the driver and the firewall). It needs Windows 11 23H2 or later:
+`bredvid-setup-<version>.exe` (from [Releases](https://github.com/lindstrm/bredvid/releases/latest)) sets up the PC side in one go, with one UAC prompt (it needs administrator rights for the driver and the firewall). It needs Windows 11 23H2 or later:
 
 - **Bredvid** (the tray app) and `bredvid-host.exe` (the console host, for diagnostics) in `C:\Program Files\Bredvid`, with adb next to them for USB, so there's nothing else to install.
 - **Bredvid's display driver**, the part that makes the extra display your tablet shows. Setup installs it silently in the background (see [The display driver](#the-display-driver) for how it gets signed). If Windows refuses it (Smart App Control, S mode, an App Control policy) or the install fails, Setup says why and finishes anyway; Bredvid then has nothing to show until the driver is there, and its window says so.
@@ -87,6 +87,8 @@ Up to four devices can stream at once, and each gets a display of its own from t
 Building it (cross-compiled from Linux with llvm-mingw; one exe that needs only system DLLs): `host-ui/build-windows.sh`. Details: `plan/host-ui.md`.
 
 ## Android app
+
+Install `bredvid-<version>.apk` from [Releases](https://github.com/lindstrm/bredvid/releases/latest) (Android 11 or later): open it on the device and allow installs from that app, or run `adb install bredvid-<version>.apk`. To build it yourself:
 
 ```powershell
 cd android
