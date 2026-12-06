@@ -14,14 +14,17 @@ pub enum Source {
         width: u32,
         height: u32,
     },
+    /// The session's monitor of Bredvid's display driver (`--capture idd`);
+    /// only the native pipeline reads it, so [`Ffmpeg::spawn`] refuses it.
+    Driver { width: u32, height: u32 },
 }
 
 impl Source {
     pub fn size(&self) -> (u32, u32) {
         match *self {
-            Source::Test { width, height } | Source::Desktop { width, height, .. } => {
-                (width, height)
-            }
+            Source::Test { width, height }
+            | Source::Desktop { width, height, .. }
+            | Source::Driver { width, height } => (width, height),
         }
     }
 }
@@ -89,6 +92,8 @@ pub fn args(source: Source, encoder: Encoder, s: &Settings) -> Vec<String> {
             ]);
             push(&["-filter_complex", &graph]);
         }
+        // Never run: `Ffmpeg::spawn` refuses it.
+        Source::Driver { .. } => {}
     }
     match encoder {
         Encoder::Nvenc => push(&[
@@ -141,6 +146,11 @@ impl Ffmpeg {
         encoder: Encoder,
         s: &Settings,
     ) -> std::io::Result<(Self, ChildStdout)> {
+        if let Source::Driver { .. } = source {
+            return Err(std::io::Error::other(
+                "ffmpeg can't read Bredvid's display driver; use the native encoder",
+            ));
+        }
         let mut child = Command::new(&s.ffmpeg)
             .args(args(source, encoder, s))
             .stdin(Stdio::null())

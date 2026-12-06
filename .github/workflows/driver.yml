@@ -1,0 +1,118 @@
+# Builds Bredvid's display driver (driver/bredvid-display) as an UNSIGNED package and
+# uploads it with the script that signs and installs it on the user's own PC.
+#
+# windows-2022, not windows-2025: the 2022 image ships the Windows Driver Kit 10.0.26100
+# that matches its SDK (the 2025 image has only the WDK's Visual Studio extension), and it
+# is the image Rubylight builds this driver on. The kit step installs the WDK only when the
+# image lacks it.
+name: driver
+
+on:
+  push:
+    branches: [display-driver]
+    paths:
+      - "driver/**"
+      - ".github/workflows/driver.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # rust-toolchain.toml in driver/bredvid-display pins the same channel.
+  RUST_TOOLCHAIN: 1.98.1-x86_64-pc-windows-msvc
+  # NefCon (MIT, nefarius/nefcon) creates the Root\BredvidDisplay device node.
+  NEFCON_URL: https://github.com/nefarius/nefcon/releases/download/v1.21.1/nefcon_v1.21.1.zip
+  NEFCON_SHA256: 28292f4b1417484db6ad23c47ffc18ea99d3de3bdb3bbbe60c8ed11703a3780a
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Windows Driver Kit
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $ready = {
+            (Test-Path "$kits\Lib\*\um\x64\iddcx\*\IddCxStub.lib") -and
+            (Test-Path "$kits\bin\*\x86\Inf2Cat.exe") -and
+            (Test-Path "$kits\bin\*\x64\stampinf.exe")
+          }
+          if (-not (& $ready)) {
+            winget install --id Microsoft.WindowsWDK.10.0.26100 --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+            if (-not (& $ready)) { throw 'The Windows Driver Kit (IddCxStub.lib, Inf2Cat, stampinf) is missing after installing it' }
+          }
+          # wdk-build takes the newest SDK under Lib unless Version_Number says otherwise:
+          # pin it to the newest one that has the IddCx stub, i.e. the one the WDK matches.
+          $sdk = Get-ChildItem "$kits\Lib" -Directory |
+            Where-Object { Test-Path "$($_.FullName)\um\x64\iddcx\*\IddCxStub.lib" } |
+            Sort-Object { [version]$_.Name } | Select-Object -Last 1
+          Write-Host "WDK/SDK $($sdk.Name)"
+          Get-ChildItem "$($sdk.FullName)\um\x64\iddcx" -Directory | ForEach-Object { Write-Host "  IddCx $($_.Name)" }
+          "Version_Number=$($sdk.Name)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: LLVM (libclang for bindgen)
+        run: |
+          $llvm = @("$env:ProgramFiles\LLVM\bin", "${env:ProgramFiles(x86)}\LLVM\bin") | Where-Object { Test-Path "$_\libclang.dll" } | Select-Object -First 1
+          if (-not $llvm) {
+            choco install llvm --yes --no-progress
+            if ($LASTEXITCODE) { throw "choco install llvm failed ($LASTEXITCODE)" }
+          }
+          & "$env:ProgramFiles\LLVM\bin\clang.exe" --version
+
+      - name: Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE) { throw "rustup failed ($LASTEXITCODE)" }
+
+      - name: Build the unsigned package
+        working-directory: driver/bredvid-display
+        run: ./build-package.ps1
+
+      # build-package.ps1 already refuses a DLL with /INTEGRITYCHECK; check it again here so
+      # the log shows the flags (WUDFHost fails a self-signed driver with code 31 otherwise).
+      - name: Check the DLL has no /INTEGRITYCHECK
+        working-directory: driver/bredvid-display/target/package
+        run: |
+          $image = [IO.File]::ReadAllBytes("$PWD\bredvid_display.dll")
+          $pe = [BitConverter]::ToInt32($image, 0x3C)
+          $characteristics = [BitConverter]::ToUInt16($image, $pe + 24 + 70)
+          Write-Host ("DllCharacteristics = 0x{0:X4}" -f $characteristics)
+          if ($characteristics -band 0x80) { throw 'bredvid_display.dll is linked with /INTEGRITYCHECK (FORCE_INTEGRITY)' }
+          $cat = Get-AuthenticodeSignature -LiteralPath "$PWD\bredvid_display.cat"
+          Write-Host "catalog signature: $($cat.Status) (NotSigned is expected: install-local.ps1 signs it on the PC)"
+
+      - name: NefCon
+        run: |
+          $zip = "$env:RUNNER_TEMP\nefcon.zip"
+          Invoke-WebRequest -Uri $env:NEFCON_URL -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          if ($hash -ne $env:NEFCON_SHA256) { throw "nefcon zip sha256 $hash, expected $env:NEFCON_SHA256" }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP\nefcon"
+
+      - name: Lay out the artifact
+        id: layout
+        run: |
+          $out = "$env:RUNNER_TEMP\bredvid-display"
+          New-Item -ItemType Directory $out | Out-Null
+          Copy-Item driver/bredvid-display/target/package/bredvid_display.* $out
+          Copy-Item driver/bredvid-display/install-local.ps1 $out
+          Copy-Item "$env:RUNNER_TEMP\nefcon\x64\nefconc.exe" $out
+          Copy-Item driver/TESTING.txt, driver/README.md, driver/NOTICE, driver/LICENSE-MIT, driver/LICENSE-APACHE $out
+          Get-ChildItem $out | Format-Table Name, Length
+          foreach ($need in 'bredvid_display.inf', 'bredvid_display.dll', 'bredvid_display.cat', 'install-local.ps1', 'nefconc.exe', 'TESTING.txt') {
+            if (-not (Test-Path "$out\$need")) { throw "$need is missing from the artifact" }
+          }
+          "dir=$out" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "short=$("${{ github.sha }}".Substring(0, 7))" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bredvid-display-${{ steps.layout.outputs.short }}
+          path: ${{ steps.layout.outputs.dir }}
+          if-no-files-found: error

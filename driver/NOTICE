@@ -1,0 +1,33 @@
+Bredvid display driver (driver/)
+Copyright notices for the code in this directory. All of it is available under
+the MIT license (LICENSE-MIT) or the Apache License 2.0 (LICENSE-APACHE), at
+your option.
+
+bredvid-display and bredvid-display-proto are a renamed copy of Rubylight's
+rust/drivers/rubylight-vdisplay and rust/drivers/rubylight-vdisplay-proto
+(https://github.com/RamazanKara/Rubylight, commit a8929e5), with Bredvid's
+changes listed in README.md ("What Bredvid changed").
+
+  Copyright (c) 2026 Ramazan Kara (Rubylight's display driver and its contract
+  crate, MIT OR Apache-2.0)
+
+Rubylight's driver is based on punktfunk's pf-vdisplay and pf-driver-proto
+(https://github.com/unom/punktfunk).
+
+  Copyright (c) 2026 unom - Enrico Bühler (MIT OR Apache-2.0)
+
+bredvid-display/vendor/ holds windows-drivers-rs 0.5.1
+(https://github.com/microsoft/windows-drivers-rs) with punktfunk's IddCx
+bindings and Rubylight's /INTEGRITYCHECK patch (vendor/README.md).
+
+  Copyright (c) Microsoft Corporation (MIT OR Apache-2.0)
+
+The INF template also draws on MolotovCherry/virtual-display-rs (MIT) and
+SudoVDA's control-device DACL, as its header says.
+
+The GitHub Actions artifact bundles nefconc.exe from NefCon v1.21.1
+(https://github.com/nefarius/nefcon), Copyright (c) Nefarius Software
+Solutions e.U., MIT license.
+
+Bredvid's own changes: Copyright (c) 2026 Joachim Lindström, under the same
+MIT OR Apache-2.0 terms as the files they are in.

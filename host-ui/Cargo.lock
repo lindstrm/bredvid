@@ -294,9 +294,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bredvid-display-proto"
+version = "0.1.0"
+
+[[package]]
 name = "bredvid-host"
 version = "0.1.0"
 dependencies = [
+ "bredvid-display-proto",
  "getrandom 0.4.3",
  "hmac",
  "serde",

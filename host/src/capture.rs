@@ -1,6 +1,9 @@
 //! Windows screen capture on the GPU: Desktop Duplication, the pointer drawn
 //! on top, then BGRA -> NV12 with the D3D11 video processor so the hardware
 //! encoder can take the frame without it ever leaving video memory.
+//!
+//! [`Gpu`] (the device) and [`Nv12`] (the conversion) are shared with the
+//! display driver's frame source (`idd.rs`).
 
 use crate::cursor::{self, Kind, Shape};
 use std::mem::ManuallyDrop;
@@ -43,64 +46,28 @@ struct Pointer {
     shape: Option<Shape>,
 }
 
-pub struct Capture {
+/// A Direct3D 11 device on one GPU, set up for the video processor and for
+/// Media Foundation (which uses it from its own threads).
+pub struct Gpu {
     pub device: ID3D11Device,
+    pub ctx: ID3D11DeviceContext,
     /// The adapter's LUID, to pick the encoder on the same GPU.
     pub luid: u64,
     pub adapter_name: String,
-    pub width: u32,
-    pub height: u32,
-    ctx: ID3D11DeviceContext,
-    output: IDXGIOutput1,
-    /// `display::Output::id` of what is captured, to find it again after a
-    /// driver reload; empty: don't look.
-    display_id: String,
-    /// While duplication is lost: when the display was last looked up
-    /// again, and since when it has been missing.
-    looked: Option<Instant>,
-    missing: Option<Instant>,
-    dup: Option<IDXGIOutputDuplication>,
-    /// The latest desktop image, without the pointer.
-    desktop: ID3D11Texture2D,
-    /// Desktop + pointer; the video processor's input.
-    composed: ID3D11Texture2D,
-    pointer: Pointer,
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
-    scratch: Vec<u8>,
-    vctx: ID3D11VideoContext,
-    vp: ID3D11VideoProcessor,
-    input_view: ID3D11VideoProcessorInputView,
-    nv12: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
-    next: usize,
 }
 
-impl Capture {
-    /// `display_id` is the output's `display::Output::id`, used to find it
-    /// again if the driver re-creates it (empty: never look).
-    pub fn new(adapter: u32, output: u32, fps: u32, display_id: &str) -> Result<Self, String> {
+impl Gpu {
+    pub fn new(adapter: &IDXGIAdapter1) -> Result<Self, String> {
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1().ctx("DXGI")?;
-            let dxgi_adapter = factory.EnumAdapters1(adapter).ctx("adapter")?;
-            let desc = dxgi_adapter.GetDesc1().ctx("adapter")?;
+            let desc = adapter.GetDesc1().ctx("adapter")?;
             let luid = desc.AdapterLuid;
             let luid = (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart);
             let name_end = desc.Description.iter().position(|&c| c == 0).unwrap_or(0);
             let adapter_name = String::from_utf16_lossy(&desc.Description[..name_end]);
-            let output: IDXGIOutput1 = dxgi_adapter
-                .EnumOutputs(output)
-                .ctx("display")?
-                .cast()
-                .ctx("display")?;
-            let r = output.GetDesc().ctx("display")?.DesktopCoordinates;
-            let (width, height) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
-            if width % 2 != 0 || height % 2 != 0 {
-                return Err(format!("the display is {width}x{height}; use an even size"));
-            }
-
             let mut device = None;
             let mut ctx = None;
             D3D11CreateDevice(
-                &dxgi_adapter,
+                adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
@@ -118,23 +85,62 @@ impl Capture {
                 .cast::<ID3D11Multithread>()
                 .ctx("ID3D11Multithread")?
                 .SetMultithreadProtected(true);
+            Ok(Self {
+                device,
+                ctx,
+                luid,
+                adapter_name,
+            })
+        }
+    }
+}
 
-            let bgra = |bind: D3D11_BIND_FLAG| {
-                texture(
-                    &device,
-                    width,
-                    height,
-                    DXGI_FORMAT_B8G8R8A8_UNORM,
-                    bind.0 as u32,
-                )
-            };
-            let desktop = bgra(D3D11_BIND_SHADER_RESOURCE)?;
-            let composed = bgra(D3D11_BIND_FLAG(
-                D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0,
-            ))?;
+/// BGRA -> NV12 with the D3D11 video processor, into a ring of [`RING`]
+/// textures because the encoder reads them asynchronously.
+pub struct Nv12 {
+    /// What gets converted: copy (or draw) the frame here, then [`Nv12::convert`].
+    pub input: ID3D11Texture2D,
+    vctx: ID3D11VideoContext,
+    vp: ID3D11VideoProcessor,
+    input_view: ID3D11VideoProcessorInputView,
+    out: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    next: usize,
+}
 
-            let vdev: ID3D11VideoDevice = device.cast().ctx("video device")?;
-            let vctx: ID3D11VideoContext = ctx.cast().ctx("video context")?;
+pub struct Capture {
+    pub gpu: Gpu,
+    pub width: u32,
+    pub height: u32,
+    output: IDXGIOutput1,
+    /// `display::Output::id` of what is captured, to find it again after a
+    /// driver reload; empty: don't look.
+    display_id: String,
+    /// While duplication is lost: when the display was last looked up
+    /// again, and since when it has been missing.
+    looked: Option<Instant>,
+    missing: Option<Instant>,
+    dup: Option<IDXGIOutputDuplication>,
+    /// The latest desktop image, without the pointer.
+    desktop: ID3D11Texture2D,
+    pointer: Pointer,
+    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    scratch: Vec<u8>,
+    /// Its input is desktop + pointer.
+    nv12: Nv12,
+}
+
+impl Nv12 {
+    pub fn new(gpu: &Gpu, width: u32, height: u32, fps: u32) -> Result<Self, String> {
+        unsafe {
+            let input = texture(
+                &gpu.device,
+                width,
+                height,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            )?;
+            let vdev: ID3D11VideoDevice = gpu.device.cast().ctx("video device")?;
+            let vctx: ID3D11VideoContext = gpu.ctx.cast().ctx("video context")?;
             let rate = DXGI_RATIONAL {
                 Numerator: fps,
                 Denominator: 1,
@@ -172,7 +178,7 @@ impl Capture {
 
             let mut input_view = None;
             vdev.CreateVideoProcessorInputView(
-                &composed,
+                &input,
                 &vp_enum,
                 &D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                     FourCC: 0,
@@ -189,10 +195,10 @@ impl Capture {
             .ctx("video processor input")?;
             let input_view = input_view.ok_or("no video processor input view")?;
 
-            let mut nv12 = Vec::with_capacity(RING);
+            let mut out = Vec::with_capacity(RING);
             for _ in 0..RING {
                 let tex = texture(
-                    &device,
+                    &gpu.device,
                     width,
                     height,
                     DXGI_FORMAT_NV12,
@@ -211,31 +217,86 @@ impl Capture {
                     Some(&mut view),
                 )
                 .ctx("video processor output")?;
-                nv12.push((tex, view.ok_or("no video processor output view")?));
+                out.push((tex, view.ok_or("no video processor output view")?));
             }
 
-            let mut capture = Self {
-                device,
-                luid,
-                adapter_name,
+            Ok(Self {
+                input,
+                vctx,
+                vp,
+                input_view,
+                out,
+                next: 0,
+            })
+        }
+    }
+
+    /// [`Nv12::input`] as an NV12 texture for the encoder.
+    pub fn convert(&mut self) -> Result<ID3D11Texture2D, String> {
+        unsafe {
+            let (tex, view) = &self.out[self.next];
+            let mut stream = [D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                OutputIndex: 0,
+                InputFrameOrField: 0,
+                PastFrames: 0,
+                FutureFrames: 0,
+                ppPastSurfaces: std::ptr::null_mut(),
+                pInputSurface: ManuallyDrop::new(Some(self.input_view.clone())),
+                ppFutureSurfaces: std::ptr::null_mut(),
+                ppPastSurfacesRight: std::ptr::null_mut(),
+                pInputSurfaceRight: ManuallyDrop::new(None),
+                ppFutureSurfacesRight: std::ptr::null_mut(),
+            }];
+            let result = self.vctx.VideoProcessorBlt(&self.vp, view, 0, &stream);
+            ManuallyDrop::drop(&mut stream[0].pInputSurface);
+            result.ctx("BGRA to NV12")?;
+            self.next = (self.next + 1) % RING;
+            Ok(tex.clone())
+        }
+    }
+}
+
+impl Capture {
+    /// `display_id` is the output's `display::Output::id`, used to find it
+    /// again if the driver re-creates it (empty: never look).
+    pub fn new(adapter: u32, output: u32, fps: u32, display_id: &str) -> Result<Self, String> {
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().ctx("DXGI")?;
+            let dxgi_adapter = factory.EnumAdapters1(adapter).ctx("adapter")?;
+            let output: IDXGIOutput1 = dxgi_adapter
+                .EnumOutputs(output)
+                .ctx("display")?
+                .cast()
+                .ctx("display")?;
+            let r = output.GetDesc().ctx("display")?.DesktopCoordinates;
+            let (width, height) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+            if width % 2 != 0 || height % 2 != 0 {
+                return Err(format!("the display is {width}x{height}; use an even size"));
+            }
+            let gpu = Gpu::new(&dxgi_adapter)?;
+            let desktop = texture(
+                &gpu.device,
                 width,
                 height,
-                ctx,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+                D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            )?;
+            let nv12 = Nv12::new(&gpu, width, height, fps)?;
+            let mut capture = Self {
+                gpu,
+                width,
+                height,
                 output,
                 display_id: display_id.to_string(),
                 looked: None,
                 missing: None,
                 dup: None,
                 desktop,
-                composed,
                 pointer: Pointer::default(),
                 staging: None,
                 scratch: Vec::new(),
-                vctx,
-                vp,
-                input_view,
                 nv12,
-                next: 0,
             };
             capture.dup = Some(capture.duplicate()?);
             Ok(capture)
@@ -252,7 +313,7 @@ impl Capture {
                     self.width, self.height, size.0, size.1
                 ));
             }
-            self.output.DuplicateOutput(&self.device).map_err(|e| {
+            self.output.DuplicateOutput(&self.gpu.device).map_err(|e| {
                 match e.code() {
                     DXGI_ERROR_UNSUPPORTED => "Desktop Duplication isn't supported on this display (on a laptop with two GPUs, set the virtual display's GPU in Virtual Driver Control)".into(),
                     DXGI_ERROR_NOT_CURRENTLY_AVAILABLE => "too many apps are capturing this display".into(),
@@ -271,7 +332,7 @@ impl Capture {
             return Ok(());
         }
         self.looked = Some(now);
-        match find_output(self.luid, &self.display_id) {
+        match find_output(self.gpu.luid, &self.display_id) {
             Some(output) => {
                 self.output = output;
                 self.missing = None;
@@ -345,7 +406,7 @@ impl Capture {
                 if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
                     return Err("the virtual display is in HDR; turn HDR off for it in Windows display settings".into());
                 }
-                self.ctx.CopyResource(&self.desktop, &frame);
+                self.gpu.ctx.CopyResource(&self.desktop, &frame);
                 changed = true;
             }
             if info.LastMouseUpdateTime != 0 {
@@ -395,28 +456,10 @@ impl Capture {
     /// The current screen with the pointer, as an NV12 texture for the encoder.
     pub fn frame(&mut self) -> Result<ID3D11Texture2D, String> {
         unsafe {
-            self.ctx.CopyResource(&self.composed, &self.desktop);
-            self.draw_pointer()?;
-            let (tex, view) = &self.nv12[self.next];
-            let mut stream = [D3D11_VIDEO_PROCESSOR_STREAM {
-                Enable: true.into(),
-                OutputIndex: 0,
-                InputFrameOrField: 0,
-                PastFrames: 0,
-                FutureFrames: 0,
-                ppPastSurfaces: std::ptr::null_mut(),
-                pInputSurface: ManuallyDrop::new(Some(self.input_view.clone())),
-                ppFutureSurfaces: std::ptr::null_mut(),
-                ppPastSurfacesRight: std::ptr::null_mut(),
-                pInputSurfaceRight: ManuallyDrop::new(None),
-                ppFutureSurfacesRight: std::ptr::null_mut(),
-            }];
-            let result = self.vctx.VideoProcessorBlt(&self.vp, view, 0, &stream);
-            ManuallyDrop::drop(&mut stream[0].pInputSurface);
-            result.ctx("BGRA to NV12")?;
-            self.next = (self.next + 1) % RING;
-            Ok(tex.clone())
+            self.gpu.ctx.CopyResource(&self.nv12.input, &self.desktop);
         }
+        self.draw_pointer()?;
+        self.nv12.convert()
     }
 
     fn draw_pointer(&mut self) -> Result<(), String> {
@@ -435,7 +478,8 @@ impl Capture {
                 desc.Usage = D3D11_USAGE_STAGING;
                 desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
                 let mut tex = None;
-                self.device
+                self.gpu
+                    .device
                     .CreateTexture2D(&desc, None, Some(&mut tex))
                     .ctx("pointer texture")?;
                 self.staging = Some((tex.ok_or("no pointer texture")?, w, h));
@@ -449,10 +493,19 @@ impl Capture {
                 bottom: c.y + c.h,
                 back: 1,
             };
-            self.ctx
-                .CopySubresourceRegion(staging, 0, 0, 0, 0, &self.desktop, 0, Some(&region));
+            self.gpu.ctx.CopySubresourceRegion(
+                staging,
+                0,
+                0,
+                0,
+                0,
+                &self.desktop,
+                0,
+                Some(&region),
+            );
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx
+            self.gpu
+                .ctx
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .ctx("pointer texture")?;
             let row = c.w as usize * 4;
@@ -461,10 +514,10 @@ impl Capture {
                 let src = (mapped.pData as *const u8).add(y * mapped.RowPitch as usize);
                 std::ptr::copy_nonoverlapping(src, self.scratch[y * row..].as_mut_ptr(), row);
             }
-            self.ctx.Unmap(staging, 0);
+            self.gpu.ctx.Unmap(staging, 0);
             cursor::draw(shape, &c, &mut self.scratch, row);
-            self.ctx.UpdateSubresource(
-                &self.composed,
+            self.gpu.ctx.UpdateSubresource(
+                &self.nv12.input,
                 0,
                 Some(&region),
                 self.scratch.as_ptr().cast(),
@@ -528,7 +581,7 @@ fn texture_desc(width: u32, height: u32, format: DXGI_FORMAT, bind: u32) -> D3D1
     }
 }
 
-fn texture(
+pub(crate) fn texture(
     device: &ID3D11Device,
     width: u32,
     height: u32,

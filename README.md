@@ -12,6 +12,7 @@ Virtual Display Driver ──> bredvid-host (Desktop Duplication + the GPU's H.2
 - `host-ui/`: Bredvid for Windows, the tray app (`bredvid.exe`, Tauri 2) around the host library.
 - `android/`: Kotlin, no dependencies. Decodes the stream full-screen with low-latency MediaCodec.
 - `installer/`: the Windows installer (Inno Setup), see [Install on Windows](#install-on-windows).
+- `driver/`: spike, not used by default: Bredvid's own display driver (an IddCx driver renamed from Rubylight's, MIT OR Apache-2.0), which hands `bredvid-host --capture idd` its frames directly, to see whether DRM video that every capture API shows black reaches the tablet. Built by GitHub Actions and signed on the PC it's installed on; see [`driver/README.md`](driver/README.md).
 - `web/`: the project's web page. Static files, no build step; preview it with `python3 -m http.server --directory web`. The two window screenshots in `web/img/` are `host-ui/frontend` opened as `index.html?fixture=streaming` at 1000×780 (2x scale), once dark and once light. Capture them from a copy whose `fixtures/streaming.json` has the PC's name and address replaced (`STUDY-PC`, `192.168.1.10`), so the real ones aren't published.
 - Wire protocol: [`host/src/protocol.rs`](host/src/protocol.rs); pairing rules: [`host/src/pairing.rs`](host/src/pairing.rs).
 

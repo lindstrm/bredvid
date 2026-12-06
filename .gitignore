@@ -1,5 +1,6 @@
 host/target/
 host-ui/target/
+driver/*/target/
 host-ui/gen/
 installer/build/
 installer/out/

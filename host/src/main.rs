@@ -1,4 +1,4 @@
-use bredvid_host::server::{self, Config, Event, Pipeline};
+use bredvid_host::server::{self, Capture, Config, Event, Pipeline};
 use bredvid_host::{display, vdd};
 use std::process::exit;
 use std::sync::Arc;
@@ -21,6 +21,9 @@ Usage: bredvid-host [options]
                    leave the virtual display's resolution alone (by default it
                    is switched to the device's, adding the mode to the Virtual
                    Display Driver's settings when needed)
+  --capture NAME   duplication (default: a VDD display through Desktop
+                   Duplication) or idd (spike: each device gets a display of
+                   Bredvid's own display driver, read from the driver itself)
 ";
 
 struct Args {
@@ -57,11 +60,25 @@ fn parse_args() -> Result<Args, String> {
             "--bitrate" => a.bitrate_kbps = value()?.parse().map_err(|_| bad("--bitrate"))?,
             "--ffmpeg" => a.ffmpeg = value()?.into(),
             "--keep-resolution" => a.match_resolution = false,
+            "--capture" => a.capture = Capture::parse(&value()?).ok_or(bad("--capture"))?,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 exit(0);
             }
             _ => return Err(format!("unknown option {flag}")),
+        }
+    }
+    if a.capture == Capture::Idd {
+        if a.test || a.output.is_some() {
+            return Err(
+                "--capture idd makes its own display; leave out --test and --output".into(),
+            );
+        }
+        if a.encoders
+            .as_ref()
+            .is_some_and(|e| e != &[Pipeline::Native])
+        {
+            return Err("--capture idd needs the native encoder".into());
         }
     }
     Ok(Args { list, server: a })
