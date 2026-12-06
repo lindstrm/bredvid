@@ -1,8 +1,10 @@
 //! bredvid-display: Bredvid's UMDF IddCx display driver, a renamed copy of Rubylight's
 //! rubylight-vdisplay by Ramazan Kara (<https://github.com/RamazanKara/Rubylight>), MIT OR
 //! Apache-2.0. Bredvid's changes: its own identity (hardware ID, service, files, interface
-//! GUID, EDID), an INF that lets interactive users open the control device, and
-//! `IOCTL_CREATE_NAMED_RING` (`named_ring`), so its host can run as the logged-in user.
+//! GUID, EDID), an INF that lets interactive users open the control device,
+//! `IOCTL_CREATE_NAMED_RING` (`named_ring`), so its host can run as the logged-in user, and
+//! none of Rubylight's verbs that adopt handle values from the caller (frame ring, fence
+//! ring, hardware cursor).
 //!
 //! Rubylight's driver is based on punktfunk's pf-vdisplay by Enrico Bühler (unom), MIT OR
 //! Apache-2.0 (<https://github.com/unom/punktfunk>). Rubylight keeps its IddCx skeleton, monitor and
@@ -21,12 +23,10 @@ mod log;
 mod adapter;
 mod callbacks;
 mod control;
-mod cursor_arm;
 mod direct_3d_device;
 mod entry;
 mod frame_retry;
 mod frame_ring;
-mod hardware_cursor;
 mod lifecycle;
 mod monitor;
 mod named_ring;

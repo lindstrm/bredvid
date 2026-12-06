@@ -3,14 +3,14 @@
 //! namespace, and the host opens them by name.
 //!
 //! Why: Rubylight's host runs as a service and duplicates the handles it created into the
-//! driver's WUDFHost ([`super::SetFrameRingRequest`]). Bredvid's host is an ordinary program
+//! driver's WUDFHost. Bredvid's host is an ordinary program
 //! run by the logged-in user, who may not open WUDFHost (LocalService) with
 //! `PROCESS_DUP_HANDLE`, and may not create a section in the global namespace. The driver
 //! can do both: it runs in session 0, where `Global\` needs no privilege. It names every
 //! object after a random nonce it returns in the reply, gives each the security descriptor
-//! [`RING_OBJECT_SDDL`], and then adopts the handles exactly as if the host had sent them in
-//! a keyed-mutex [`super::SetFrameRingRequest`] (whose shape [`CreateNamedRingRequest`]
-//! keeps). The ring logic, the header and the keyed-mutex hand-over are unchanged.
+//! [`RING_OBJECT_SDDL`], and then adopts its own handles as the keyed-mutex
+//! [`super::SetFrameRingRequest`] that [`CreateNamedRingRequest`]'s shape describes. The ring
+//! logic, the header and the keyed-mutex hand-over are Rubylight's.
 
 use alloc::string::String;
 use core::fmt::Write as _;
@@ -18,10 +18,22 @@ use core::fmt::Write as _;
 use super::{Reader, SetFrameRingRequest, WireError, Writer};
 use crate::{modes, ring};
 
-/// The security descriptor of every named ring object: full access for SYSTEM,
-/// administrators and interactive users (the logged-in user running Bredvid's host), and
-/// no one else. Protected, so nothing is inherited.
-pub const RING_OBJECT_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)";
+/// The security descriptor of every named ring object: full access for SYSTEM and
+/// administrators; read, write and execute for interactive users (the logged-in user running
+/// Bredvid's host), and no one else. Protected, so nothing is inherited.
+///
+/// Interactive users get no `WRITE_DAC`, `WRITE_OWNER` or `DELETE`, so nobody can rewrite an
+/// object's DACL. Each generic right maps to what the host opens with: the section's
+/// `GENERIC_READ | GENERIC_WRITE` cover `FILE_MAP_READ | FILE_MAP_WRITE`, the textures'
+/// cover `DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE`, and the event needs
+/// `GENERIC_EXECUTE`, which is where an event's `SYNCHRONIZE` is (`GRGW` alone would fail the
+/// host's `OpenEvent`).
+///
+/// Every interactive user still qualifies, so another logged-on user (fast user switching,
+/// RDP) could open this user's ring by its name, which `\BaseNamedObjects` lists. Narrowing
+/// the ACE to the requesting user's SID (request impersonation) comes before the driver is
+/// Bredvid's default.
+pub const RING_OBJECT_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGWGX;;;IU)";
 
 /// Name prefix of every named ring object.
 pub const RING_OBJECT_PREFIX: &str = "Global\\BredvidDisplay-";

@@ -7,21 +7,20 @@
 //! Bredvid's own, so this driver never answers Rubylight's, punktfunk's or
 //! libvirtualdisplay's host. Bredvid adds [`control::IOCTL_CREATE_NAMED_RING`]: the driver
 //! creates the frame ring itself as named objects, because Bredvid's host runs as the
-//! logged-in user and cannot duplicate handles into the driver's WUDFHost.
+//! logged-in user and cannot duplicate handles into the driver's WUDFHost. Rubylight's verbs
+//! that take handle values from the host (its frame ring, fence ring and hardware cursor) are
+//! gone: a caller that cannot duplicate handles could only point them at handles WUDFHost
+//! already holds.
 //!
 //! Two planes:
 //! * [`control`]: `DeviceIoControl` on the driver's device interface. Create, remove and
-//!   re-mode virtual monitors, keep a lease alive, pin the render GPU and hand over a frame
-//!   ring. Every struct has a fixed little-endian layout encoded by hand, so a one-sided edit
-//!   fails the round-trip tests instead of corrupting a request.
-//! * [`ring`]: the frame push. The host creates shared textures, a small header section
-//!   and an event, duplicates them into the driver's WUDFHost and hands their values over
-//!   with [`control::SetFrameRingRequest`]. Keyed mutexes remain the default transport,
-//!   including for hosts and drivers from before [`control::CAP_FENCE_RING`]. The optional
-//!   [`control::SetFenceRingRequest`] adds written/released fences and per-slot ownership
-//!   words. The driver copies each composed frame into a free texture, stamps its present
-//!   QPC and signals the event; the host returns it after all GPU readers finish. Pixels
-//!   never leave the GPU.
+//!   re-mode virtual monitors, keep a lease alive, pin the render GPU and have the driver
+//!   create a frame ring. Every struct has a fixed little-endian layout encoded by hand, so a
+//!   one-sided edit fails the round-trip tests instead of corrupting a request.
+//! * [`ring`]: the frame push. The driver creates keyed-mutex shared textures, a small header
+//!   section and an event, and the host opens them by name. The driver copies each composed
+//!   frame into a free texture, stamps its present QPC and signals the event; the host returns
+//!   it after reading. Pixels never leave the GPU.
 //!
 //! [`modes`] and [`edid`] hold the arithmetic the driver advertises to Windows. They live here
 //! because the driver only builds under the WDK, and this crate runs `cargo test` anywhere.
@@ -32,16 +31,12 @@ extern crate alloc;
 extern crate std;
 
 pub mod control;
-pub mod cursor;
 pub mod edid;
 pub mod modes;
 pub mod ring;
 
 // Exercise the driver's actual GPU-independent retry policy in ordinary workspace CI,
 // without linking the WDK driver. This adds no host-driver wire format or public API.
-#[cfg(test)]
-#[path = "../../bredvid-display/driver/src/cursor_arm.rs"]
-mod cursor_arm;
 #[cfg(test)]
 #[path = "../../bredvid-display/driver/src/frame_retry.rs"]
 mod frame_retry;

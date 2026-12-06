@@ -15,10 +15,8 @@ use crate::modes;
 use crate::ring;
 
 mod frame_ring;
-mod hardware_cursor;
 mod named_ring;
-pub use frame_ring::{ClearFrameRingRequest, SetFenceRingRequest, SetFrameRingRequest};
-pub use hardware_cursor::{ClearHardwareCursorRequest, SetHardwareCursorRequest};
+pub use frame_ring::{ClearFrameRingRequest, SetFrameRingRequest};
 pub use named_ring::{
     CreateNamedRingReply, CreateNamedRingRequest, RING_OBJECT_PREFIX, RING_OBJECT_SDDL, RingObject,
     ring_object_name,
@@ -57,9 +55,10 @@ pub const IOCTL_UPDATE_MODES: u32 = ctl_code(0xB03);
 pub const IOCTL_HEARTBEAT: u32 = ctl_code(0xB04);
 /// Pin the GPU that renders every monitor. Input [`RenderAdapterRequest`].
 pub const IOCTL_SET_RENDER_ADAPTER: u32 = ctl_code(0xB05);
-/// Hand a monitor its frame ring. Input [`SetFrameRingRequest`]. On success the driver owns
-/// every handle in it; on failure it owns none and the host closes them remotely.
-pub const IOCTL_SET_FRAME_RING: u32 = ctl_code(0xB06);
+// 0xB06 and 0xB0C-0xB0E were Rubylight's verbs that adopt handle values the caller names
+// (its frame ring, fence ring and hardware cursor). Bredvid's host can't duplicate handles
+// into WUDFHost, so they could only aim the driver at handles it already holds; they are
+// gone, and the numbers stay unused so an old host gets `STATUS_NOT_SUPPORTED`.
 /// Drop a monitor's frame ring; the driver closes its handles. Input [`SessionRequest`].
 pub const IOCTL_CLEAR_FRAME_RING: u32 = ctl_code(0xB07);
 /// A monitor's state. Input [`SessionRequest`], output [`MonitorStatus`].
@@ -73,43 +72,26 @@ pub const IOCTL_DRAIN_LOG: u32 = ctl_code(0xB0A);
 /// [`ClearFrameRingRequest`]; `STATUS_NOT_FOUND` when that ring is not the monitor's. Present
 /// when the driver reports [`CAP_SCOPED_CLEAR`].
 pub const IOCTL_CLEAR_FRAME_RING_GENERATION: u32 = ctl_code(0xB0B);
-/// Hand a monitor a fence ring ([`ring::Kind::Fence`]). Input [`SetFenceRingRequest`]; owns
-/// its handles as [`IOCTL_SET_FRAME_RING`] does. Present when the driver reports
-/// [`CAP_FENCE_RING`].
-pub const IOCTL_SET_FENCE_RING: u32 = ctl_code(0xB0C);
-/// Opt a monitor into hardware cursor separation and share its cursor snapshot section and
-/// notification event. Input [`SetHardwareCursorRequest`]; on success the driver owns its
-/// handles, on failure it owns none and the host closes them remotely. Present when the
-/// driver reports [`CAP_HARDWARE_CURSOR`].
-pub const IOCTL_SET_HARDWARE_CURSOR: u32 = ctl_code(0xB0D);
-/// Disarm hardware cursor separation on a monitor (optionally scoped by generation) so DWM
-/// returns to compositing the OS cursor into the swap chain. Input
-/// [`ClearHardwareCursorRequest`]. Present when the driver reports [`CAP_HARDWARE_CURSOR`].
-pub const IOCTL_CLEAR_HARDWARE_CURSOR: u32 = ctl_code(0xB0E);
 /// Bredvid: create a monitor's keyed-mutex frame ring in the driver, as named objects the
 /// caller opens by name (see [`named_ring`]). Input [`CreateNamedRingRequest`], output
-/// [`CreateNamedRingReply`]. On success the driver owns the ring as if it had come with
-/// [`IOCTL_SET_FRAME_RING`]; clear it with [`IOCTL_CLEAR_FRAME_RING`] or its generation.
-/// Present when the driver reports [`CAP_NAMED_RING`].
+/// [`CreateNamedRingReply`]. On success it is the monitor's ring; clear it with
+/// [`IOCTL_CLEAR_FRAME_RING`] or its generation. Present when the driver reports
+/// [`CAP_NAMED_RING`].
 pub const IOCTL_CREATE_NAMED_RING: u32 = ctl_code(0xB10);
 
 /// Every IOCTL this protocol defines, for the uniqueness test and the driver's dispatch.
-pub const ALL_IOCTLS: [u32; 16] = [
+pub const ALL_IOCTLS: [u32; 12] = [
     IOCTL_GET_INFO,
     IOCTL_ADD,
     IOCTL_REMOVE,
     IOCTL_UPDATE_MODES,
     IOCTL_HEARTBEAT,
     IOCTL_SET_RENDER_ADAPTER,
-    IOCTL_SET_FRAME_RING,
     IOCTL_CLEAR_FRAME_RING,
     IOCTL_QUERY_MONITOR,
     IOCTL_CLEAR_ALL,
     IOCTL_DRAIN_LOG,
     IOCTL_CLEAR_FRAME_RING_GENERATION,
-    IOCTL_SET_FENCE_RING,
-    IOCTL_SET_HARDWARE_CURSOR,
-    IOCTL_CLEAR_HARDWARE_CURSOR,
     IOCTL_CREATE_NAMED_RING,
 ];
 
@@ -223,8 +205,8 @@ impl<'a> Reader<'a> {
 
 /// [`InfoReply::magic`]: `"BVDD"`.
 pub const INFO_MAGIC: u32 = u32::from_le_bytes(*b"BVDD");
-/// [`InfoReply::caps`]: frames are pushed through [`IOCTL_SET_FRAME_RING`].
-pub const CAP_FRAME_RING: u32 = 1 << 0;
+// Bits 0, 4 and 5 were Rubylight's frame ring, fence ring and hardware cursor (see the
+// removed IOCTLs above).
 /// [`InfoReply::caps`]: monitors advertise 10-bit wire formats, so Windows offers HDR, and
 /// FP16 desktops reach the ring as `R16G16B16A16_FLOAT`.
 pub const CAP_HDR: u32 = 1 << 1;
@@ -232,15 +214,6 @@ pub const CAP_HDR: u32 = 1 << 1;
 pub const CAP_UPDATE_MODES: u32 = 1 << 2;
 /// [`InfoReply::caps`]: [`IOCTL_CLEAR_FRAME_RING_GENERATION`] clears only the ring it names.
 pub const CAP_SCOPED_CLEAR: u32 = 1 << 3;
-/// [`InfoReply::caps`]: [`IOCTL_SET_FENCE_RING`] takes a fence ring, whose slots the header's
-/// state words and two shared fences own instead of keyed mutexes. A host keeps sending
-/// keyed-mutex rings to a driver without it, and a driver with it still takes them from a
-/// host that sends one.
-pub const CAP_FENCE_RING: u32 = 1 << 4;
-/// [`InfoReply::caps`]: [`IOCTL_SET_HARDWARE_CURSOR`] and [`IOCTL_CLEAR_HARDWARE_CURSOR`]
-/// opt a monitor into hardware cursor separation via [`crate::cursor`]. Hosts talk to older
-/// drivers without this bit by leaving the OS cursor composited in the swap chain.
-pub const CAP_HARDWARE_CURSOR: u32 = 1 << 5;
 /// [`InfoReply::caps`]: [`IOCTL_CREATE_NAMED_RING`] creates the ring in the driver.
 pub const CAP_NAMED_RING: u32 = 1 << 6;
 
@@ -532,8 +505,6 @@ pub const MONITOR_SWAP_CHAIN: u32 = 1 << 1;
 pub const MONITOR_RING: u32 = 1 << 2;
 /// [`MonitorStatus::flags`]: that ring's textures are open on the rendering device.
 pub const MONITOR_RING_OPEN: u32 = 1 << 3;
-/// [`MonitorStatus::flags`]: hardware cursor separation is currently active on this monitor.
-pub const MONITOR_HARDWARE_CURSOR: u32 = 1 << 4;
 
 /// [`IOCTL_QUERY_MONITOR`] output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

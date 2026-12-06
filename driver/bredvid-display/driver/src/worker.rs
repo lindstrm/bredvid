@@ -80,12 +80,6 @@ impl OwnedHandle {
     pub fn as_raw(&self) -> HANDLE {
         self.0
     }
-
-    /// Give the handle up without closing it: it was never ours to close (a delivery the
-    /// driver refused, which the host reaps in this process remotely).
-    pub fn into_unowned(self) {
-        core::mem::forget(self);
-    }
 }
 
 /// Wait for `duration` using `timer` (when available), returning immediately if `wake`
@@ -148,7 +142,8 @@ impl Drop for OwnedHandle {
 /// (field order), once.
 pub struct OwnedView {
     base: *mut core::ffi::c_void,
-    mapping: Option<OwnedHandle>,
+    /// Only dropped: it closes after `Drop::drop` unmapped the view.
+    _mapping: OwnedHandle,
 }
 // SAFETY: a mapped view is process-wide, not thread-affine; this value is its only unmapper.
 unsafe impl Send for OwnedView {}
@@ -165,7 +160,7 @@ impl OwnedView {
     pub unsafe fn from_raw(base: *mut core::ffi::c_void, mapping: OwnedHandle) -> Self {
         Self {
             base,
-            mapping: Some(mapping),
+            _mapping: mapping,
         }
     }
 
@@ -173,20 +168,12 @@ impl OwnedView {
     pub fn base(&self) -> *mut core::ffi::c_void {
         self.base
     }
-
-    /// Unmap the view (ours) but give the section handle up unclosed (the host's).
-    pub fn into_unowned(mut self) {
-        if let Some(mapping) = self.mapping.take() {
-            mapping.into_unowned();
-        }
-        // `self` drops here and unmaps.
-    }
 }
 
 impl Drop for OwnedView {
     fn drop(&mut self) {
-        // SAFETY: our own single mapping of `self.base`; the section handle (if still owned)
-        // closes right after, when the field drops.
+        // SAFETY: our own single mapping of `self.base`; the section handle closes right
+        // after, when the field drops.
         unsafe {
             let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.base });
         }

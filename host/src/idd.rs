@@ -19,9 +19,8 @@
 //! (the render adapter the driver reports once Windows assigns a swap chain),
 //! and the host's device, converter and encoder live on that GPU too.
 //!
-//! The pointer is in the frames: the host never opts the monitor into the
-//! driver's hardware cursor (`IOCTL_SET_HARDWARE_CURSOR`), so IddCx never gets
-//! hardware cursor caps and Windows composites the pointer into the swap chain.
+//! The pointer is in the frames: the driver never sets up IddCx's hardware
+//! cursor, so Windows composites the pointer into the swap chain.
 
 use bredvid_display_proto::control::{self, AddRequest};
 use bredvid_display_proto::{modes, ring};
@@ -55,13 +54,14 @@ pub fn display_id(session_id: u64) -> String {
     format!("idd:{session_id:016x}")
 }
 
-/// The `IOCTL_ADD` request for a device's monitor.
+/// The `IOCTL_ADD` request for a device's monitor. `fps` is the client's
+/// HELLO value, so it is clamped before it is scaled.
 pub fn add_request(device_id: &str, width: u32, height: u32, fps: u32) -> AddRequest {
     AddRequest {
         session_id: session_id(device_id),
         width,
         height,
-        refresh_mhz: (fps.max(1) * 1000).clamp(modes::MIN_REFRESH_MHZ, modes::MAX_REFRESH_MHZ),
+        refresh_mhz: fps.clamp(modes::MIN_REFRESH_MHZ / 1000, modes::MAX_REFRESH_MHZ / 1000) * 1000,
         preferred_monitor_id: 0,
         flags: 0,
         max_luminance_nits: 0,
@@ -160,6 +160,7 @@ mod other {
             _height: u32,
             _fps: u32,
             _deadline: Instant,
+            _cancel: &dyn Fn() -> bool,
             _log: &dyn Fn(String),
         ) -> Result<Self, String> {
             Err("Bredvid's display driver is Windows-only".into())
@@ -214,6 +215,9 @@ mod win {
     use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
     const HEARTBEAT: Duration = Duration::from_secs(1);
+    /// [`Monitor::create`]'s error when the session stopped meanwhile; the
+    /// server ends such a session without sending it.
+    const STOPPED: &str = "the session stopped while its Bredvid display was being set up";
 
     fn guid() -> GUID {
         GUID::from_u128(bredvid_display_proto::INTERFACE_GUID_U128)
@@ -267,13 +271,17 @@ mod win {
 
     impl Monitor {
         /// Adds a monitor at `width`x`height`@`fps` for `device_id` and waits
-        /// until Windows shows it (a swap chain is assigned), up to `deadline`.
+        /// until Windows shows it (a swap chain is assigned), up to `deadline`
+        /// or until `cancel` says the session is being stopped (a takeover
+        /// waits for this to return). A monitor already added is removed
+        /// again when it gives up.
         pub fn create(
             device_id: &str,
             width: u32,
             height: u32,
             fps: u32,
             deadline: Instant,
+            cancel: &dyn Fn() -> bool,
             log: &dyn Fn(String),
         ) -> Result<Self, String> {
             check_size(width, height, fps)?;
@@ -316,7 +324,7 @@ mod win {
                 match monitor.ioctl(control::IOCTL_ADD, &add.encode(), &mut reply) {
                     Ok(_) => break,
                     // The adapter is still starting; the driver says busy.
-                    Err(e) if is(&e, ERROR_BUSY) && Instant::now() < deadline => {
+                    Err(e) if is(&e, ERROR_BUSY) && Instant::now() < deadline && !cancel() => {
                         thread::sleep(Duration::from_millis(100))
                     }
                     Err(e) => {
@@ -341,6 +349,9 @@ mod win {
                 {
                     monitor.render_luid = luid;
                     return Ok(monitor);
+                }
+                if cancel() {
+                    return Err(STOPPED.into());
                 }
                 if Instant::now() >= deadline {
                     return Err("Windows didn't turn the Bredvid display on; in Windows display settings, set it to \"Extend these displays\" (Win+P: Extend)".into());
@@ -592,7 +603,7 @@ mod win {
             let (width, height) = monitor.size();
             let nv12 = Nv12::new(&gpu, width, height, fps)?;
             let ring = Ring::open(&mut monitor, &gpu)?;
-            ring.header().set_stream_rate_mhz(fps.max(1) * 1000);
+            ring.header().set_stream_rate_mhz(fps.clamp(1, 1000) * 1000);
             Ok(Self {
                 ring,
                 nv12,
@@ -675,8 +686,12 @@ mod tests {
         assert_eq!(r.preferred_monitor_id, 0);
         // The driver decodes exactly what the host encodes.
         assert_eq!(AddRequest::decode(&r.encode()), Ok(r));
-        // 0 Hz from a confused client still makes a valid request.
+        // 0 Hz, or a HELLO fps that would overflow once scaled to millihertz,
+        // still makes a valid request.
         assert!(add_request("tab", 2560, 1600, 0).validate().is_ok());
+        let huge = add_request("tab", 2560, 1600, u32::MAX);
+        assert_eq!(huge.refresh_mhz, modes::MAX_REFRESH_MHZ);
+        assert!(huge.validate().is_ok());
         assert!(check_size(2410, 1080, 120).is_ok());
         assert!(
             check_size(2411, 1080, 60)
@@ -739,12 +754,12 @@ mod tests {
             caps,
             driver_version: 0x0200,
         };
-        let all = control::CAP_FRAME_RING | control::CAP_NAMED_RING;
+        let all = control::CAP_HDR | control::CAP_NAMED_RING;
         assert!(check_info(&info(bredvid_display_proto::PROTOCOL_VERSION, all)).is_ok());
         assert!(
             check_info(&info(
                 bredvid_display_proto::PROTOCOL_VERSION,
-                control::CAP_FRAME_RING
+                control::CAP_HDR
             ))
             .is_err()
         );

@@ -1,27 +1,22 @@
-//! The driver's half of the frame ring (`bredvid_display_proto::ring`): the handles the
-//! host handed over, and the textures (and a fence ring's fences) opened from them on the
-//! rendering device.
+//! The driver's half of the frame ring (`bredvid_display_proto::ring`): the handles of a ring
+//! `IOCTL_CREATE_NAMED_RING` created, and the textures opened from them on the rendering
+//! device.
 //!
-//! [`RingHandles`] is adopted in the `IOCTL_SET_FENCE_RING` or `IOCTL_SET_FRAME_RING` call: it
-//! maps the header and takes ownership of every handle, or takes none of them. [`OpenRing`] is
-//! built by the swap-chain worker on its own device, because only that device can copy the
-//! swap chain's surface into the textures, and is rebuilt when the ring or the device changes.
-//!
-//! A fence ring's slots belong to whoever the header's state word names; the driver signals
-//! the written fence after its copy and reuses a slot once the host's released fence passed
-//! the value recorded in it. The default keyed-mutex ring hands each texture over with its
-//! keyed mutex instead, including for hosts before `CAP_FENCE_RING`.
+//! [`RingHandles`] is adopted right after `crate::named_ring::create`: it maps the header and
+//! takes ownership of every handle, or takes none of them. [`OpenRing`] is built by the
+//! swap-chain worker on its own device, because only that device can copy the swap chain's
+//! surface into the textures, and is rebuilt when the ring or the device changes. Each texture
+//! goes back and forth with its keyed mutex.
 
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use bredvid_display_proto::control::SetFrameRingRequest;
-use bredvid_display_proto::ring::{self, Claim, Header, Kind, Picker, SlotMeta, Token};
+use bredvid_display_proto::ring::{self, Claim, Header, Picker, SlotMeta, Token};
 use wdk_sys::NTSTATUS;
 use windows::Win32::Foundation::{HANDLE, LUID};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_TEXTURE2D_DESC, ID3D11Device1, ID3D11Device5,
-    ID3D11DeviceContext4, ID3D11Fence, ID3D11Texture2D,
+    D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_TEXTURE2D_DESC, ID3D11Device1, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIKeyedMutex;
 use windows::Win32::System::Memory::{FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile};
@@ -31,27 +26,23 @@ use windows::core::Interface;
 use crate::direct_3d_device::{Direct3DDevice, luid_key};
 use crate::worker::{OwnedHandle, OwnedView};
 
-/// A ring the host handed over. Owns the header view, the event, the texture handles and a
-/// fence ring's two fence handles, and closes them when the last holder (the monitor or the
-/// worker) drops it.
+/// A ring the driver created for a monitor. Owns the header view, the event and the texture
+/// handles, and closes them when the last holder (the monitor or the worker) drops it.
 pub struct RingHandles {
     pub generation: u32,
     pub slot_count: usize,
     pub width: u32,
     pub height: u32,
     pub format: u32,
-    /// The adapter the host created the textures on.
+    /// The adapter the textures were created on.
     pub adapter: LUID,
     view: OwnedView,
     event: OwnedHandle,
     textures: Vec<OwnedHandle>,
-    /// A fence ring's written and released fences; `None` for a keyed-mutex ring.
-    fences: Option<(OwnedHandle, OwnedHandle)>,
     /// The producer's sequence and which slot carries which publish. It lives as long as
     /// the ring, not the worker: a swap chain reassigned onto the same ring continues the
     /// sequence the host's `Consumer` expects, where a fresh one would restart at 1 and
-    /// every publish would read as already consumed. The written fence follows the same
-    /// sequence, so it only ever rises.
+    /// every publish would read as already consumed.
     picker: Mutex<Picker>,
 }
 
@@ -60,12 +51,13 @@ fn handle(value: u64) -> HANDLE {
 }
 
 impl RingHandles {
-    /// Adopt a validated request's handles, plus a fence ring's `(written, released)` fence
-    /// handles. The header is mapped first, and only a mapping that succeeds adopts anything:
-    /// on `Err` no handle is owned (or closed) here, and the host reaps them all.
-    pub fn adopt(req: &SetFrameRingRequest, fences: Option<(u64, u64)>) -> Result<Self, NTSTATUS> {
+    /// Adopt the handles of a ring `crate::named_ring::create` just made (a validated
+    /// request carrying this process's own handle values). The header is mapped first, and
+    /// only a mapping that succeeds adopts anything: on `Err` no handle is owned (or closed)
+    /// here, and the caller closes them all.
+    pub fn adopt(req: &SetFrameRingRequest) -> Result<Self, NTSTATUS> {
         let section = handle(req.header_section);
-        // SAFETY: `section` is a handle value the host duplicated into this process. A value
+        // SAFETY: `section` is the section `named_ring::create` made in this process. A value
         // that is not a section of at least HEADER_BYTES fails the call and maps nothing.
         let base = unsafe {
             MapViewOfFile(
@@ -77,28 +69,21 @@ impl RingHandles {
             )
         };
         if base.Value.is_null() {
-            dbglog!("[bvdd] SET_FRAME_RING: header section did not map; nothing adopted");
+            dbglog!("[bvdd] frame ring: header section did not map; nothing adopted");
             return Err(crate::STATUS_INVALID_PARAMETER);
         }
-        // From here on every handle in the request is ours: the IOCTL succeeds.
-        // SAFETY: `base` is the one view of `section` just mapped, and the host transferred
-        // the section handle with the request.
+        // From here on every handle in the request belongs to `RingHandles`.
+        // SAFETY: `base` is the one view of `section` just mapped, and nobody else closes the
+        // section handle.
         let view = unsafe { OwnedView::from_raw(base.Value, OwnedHandle::from_raw(section)) };
-        // SAFETY: transferred with the request, as above.
+        // SAFETY: handed over with the request, as above.
         let event = unsafe { OwnedHandle::from_raw(handle(req.event)) };
         let slot_count = req.slot_count as usize;
         let textures = req.textures[..slot_count]
             .iter()
-            // SAFETY: transferred with the request, as above.
+            // SAFETY: handed over with the request, as above.
             .map(|&h| unsafe { OwnedHandle::from_raw(handle(h)) })
             .collect();
-        // SAFETY: transferred with the request, as above.
-        let fences = fences.map(|(written, released)| unsafe {
-            (
-                OwnedHandle::from_raw(handle(written)),
-                OwnedHandle::from_raw(handle(released)),
-            )
-        });
         let handles = Self {
             generation: req.generation,
             slot_count,
@@ -112,33 +97,10 @@ impl RingHandles {
             view,
             event,
             textures,
-            fences,
             picker: Mutex::new(Picker::new(slot_count)),
         };
         handles.header().set_status(ring::STATUS_WAITING, 0);
         Ok(handles)
-    }
-
-    /// Give every handle back unclosed (the IOCTL fails after all); only our view of the
-    /// header is unmapped.
-    pub fn into_unowned(self) {
-        self.view.into_unowned();
-        self.event.into_unowned();
-        for t in self.textures {
-            t.into_unowned();
-        }
-        if let Some((written, released)) = self.fences {
-            written.into_unowned();
-            released.into_unowned();
-        }
-    }
-
-    pub fn kind(&self) -> Kind {
-        if self.fences.is_some() {
-            Kind::Fence
-        } else {
-            Kind::KeyedMutex
-        }
     }
 
     pub fn header(&self) -> Header<'_> {
@@ -152,8 +114,7 @@ impl RingHandles {
     }
 
     fn signal(&self) {
-        // SAFETY: our own event handle, open while `self` lives. A host that passed another
-        // object type only makes this fail.
+        // SAFETY: our own event handle, open while `self` lives.
         let _ = unsafe { SetEvent(self.event.as_raw()) };
     }
 }
@@ -162,22 +123,13 @@ pub use crate::frame_retry::{Frame, Pushed};
 
 struct Slot {
     texture: ID3D11Texture2D,
-    /// Keyed-mutex ring only.
-    mutex: Option<IDXGIKeyedMutex>,
+    mutex: IDXGIKeyedMutex,
 }
 
-/// A fence ring's fences opened on the worker's device.
-struct Fences {
-    written: ID3D11Fence,
-    released: ID3D11Fence,
-    context: ID3D11DeviceContext4,
-}
-
-/// The ring's textures opened on one device. Field order drops D3D11 textures and fences
-/// before `handles` closes the duplicated NT handles and header view.
+/// The ring's textures opened on one device. Field order drops D3D11 textures before
+/// `handles` closes the NT handles and header view.
 pub struct OpenRing {
     slots: Vec<Slot>,
-    fences: Option<Fences>,
     handles: Arc<RingHandles>,
 }
 
@@ -200,18 +152,16 @@ pub fn qpc_now() -> u64 {
 }
 
 impl OpenRing {
-    /// Open `handles`' textures (and fences) on `device`, checking each against the ring's
-    /// shape.
+    /// Open `handles`' textures on `device`, checking each against the ring's shape.
     pub fn open(handles: Arc<RingHandles>, device: &Direct3DDevice) -> Result<Self, OpenError> {
         if luid_key(handles.adapter) != luid_key(device.luid) {
             return Err((ring::STATUS_WRONG_ADAPTER, device.luid.LowPart));
         }
         let failed = |e: windows::core::Error| (ring::STATUS_OPEN_FAILED, e.code().0 as u32);
-        let fenced = handles.fences.is_some();
         let device1: ID3D11Device1 = device.device.cast().map_err(failed)?;
         let mut slots = Vec::with_capacity(handles.slot_count);
         for texture in &handles.textures {
-            // SAFETY: `texture` is a shared NT handle the host transferred, open while
+            // SAFETY: `texture` is a shared NT handle `named_ring::create` made, open while
             // `handles` lives; a handle of any other kind fails the call.
             let texture: ID3D11Texture2D =
                 unsafe { device1.OpenSharedResource1(texture.as_raw()) }.map_err(failed)?;
@@ -219,55 +169,23 @@ impl OpenRing {
             // SAFETY: `texture` is live; `desc` is a live local.
             unsafe { texture.GetDesc(&mut desc) };
             let keyed = desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32 != 0;
-            // A fence ring's textures have no keyed mutex to take; a keyed-mutex ring's must.
             if (desc.Width, desc.Height, desc.Format.0 as u32)
                 != (handles.width, handles.height, handles.format)
                 || desc.ArraySize != 1
                 || desc.SampleDesc.Count != 1
-                || keyed == fenced
+                || !keyed
             {
                 return Err((ring::STATUS_OPEN_FAILED, 0));
             }
-            let mutex = if fenced {
-                None
-            } else {
-                Some(texture.cast::<IDXGIKeyedMutex>().map_err(failed)?)
-            };
+            let mutex = texture.cast::<IDXGIKeyedMutex>().map_err(failed)?;
             slots.push(Slot { texture, mutex });
         }
-        let fences = match &handles.fences {
-            Some((written, released)) => {
-                let device5: ID3D11Device5 = device.device.cast().map_err(failed)?;
-                let open = |h: &OwnedHandle| {
-                    let mut fence: Option<ID3D11Fence> = None;
-                    // SAFETY: `h` is a shared fence handle the host transferred, open while
-                    // `handles` lives; `fence` is a live local.
-                    unsafe { device5.OpenSharedFence(h.as_raw(), &mut fence) }.map_err(failed)?;
-                    fence.ok_or((ring::STATUS_OPEN_FAILED, 0))
-                };
-                Some(Fences {
-                    written: open(written)?,
-                    released: open(released)?,
-                    context: device.device_context.cast().map_err(failed)?,
-                })
-            }
-            None => None,
-        };
-        Ok(Self {
-            handles,
-            slots,
-            fences,
-        })
+        Ok(Self { handles, slots })
     }
 
     /// Whether this is still the monitor's ring.
     pub fn is(&self, handles: &Arc<RingHandles>) -> bool {
         Arc::ptr_eq(&self.handles, handles)
-    }
-
-    /// Whether this ring uses the D3D12/D3D11 GPU fence transport (no keyed mutexes).
-    pub fn is_fenced(&self) -> bool {
-        self.fences.is_some()
     }
 
     pub fn header(&self) -> Header<'_> {
@@ -317,14 +235,9 @@ impl OpenRing {
         self.publish(device, image, desc, frame, false)
     }
 
-    /// Copy the newest published texture of a keyed-mutex ring into `into` (same size and
-    /// format) and return its timing. Returns `None` for fence rings (which have no keyed
-    /// mutex to synchronize cross-process reads against host teardown) and whenever the host
-    /// holds the texture's keyed mutex.
+    /// Copy the newest published texture into `into` (same size and format) and return its
+    /// timing. `None` whenever the host holds the texture's keyed mutex.
     pub fn copy_newest(&self, device: &Direct3DDevice, into: &ID3D11Texture2D) -> Option<Frame> {
-        if self.is_fenced() {
-            return None;
-        }
         let index = self
             .handles
             .picker
@@ -332,7 +245,7 @@ impl OpenRing {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .newest()?;
         let slot = &self.slots[index];
-        let mutex = slot.mutex.as_ref()?;
+        let mutex = &slot.mutex;
         // Consumed textures are back under KEY_DRIVER, unconsumed ones under KEY_HOST; the
         // mutex goes back with the key it was taken with, so the host's view is unchanged.
         let key = [ring::KEY_DRIVER, ring::KEY_HOST]
@@ -384,12 +297,7 @@ impl OpenRing {
             .picker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pushed = match &self.fences {
-            Some(fences) => {
-                self.publish_fenced(fences, &mut picker, device, surface, frame, count_drop)
-            }
-            None => self.publish_keyed(&mut picker, device, surface, frame, count_drop),
-        };
+        let pushed = self.publish_keyed(&mut picker, device, surface, frame, count_drop);
         if pushed == Pushed::Published {
             let header = handles.header();
             header.set_status(ring::STATUS_STREAMING, 0);
@@ -418,73 +326,7 @@ impl OpenRing {
         Pushed::Dropped
     }
 
-    fn publish_fenced(
-        &self,
-        fences: &Fences,
-        picker: &mut Picker,
-        device: &Direct3DDevice,
-        surface: &ID3D11Texture2D,
-        frame: Frame,
-        count_drop: bool,
-    ) -> Pushed {
-        let header = self.handles.header();
-        if picker.needs_renewal() {
-            header.set_status(ring::STATUS_RENEW_REQUIRED, 0);
-            self.handles.signal();
-            return Pushed::Dropped;
-        }
-        // The host's reads of a slot are done once the released fence passed the value it
-        // recorded there. Only read, never waited for. A host whose device was lost leaves
-        // the fence at u64::MAX, which frees every slot.
-        // SAFETY: a plain read of a fence opened on this device.
-        let released = unsafe { fences.released.GetCompletedValue() };
-        let Some(claim) = picker.claim_fenced(&header, released) else {
-            if count_drop {
-                header.count_dropped();
-            }
-            return Pushed::Dropped;
-        };
-        if matches!(claim, Claim::Reclaimed(_)) {
-            header.count_overwritten();
-        }
-        let index = claim.slot();
-        let seq = picker.next_seq();
-        // SAFETY: both textures are live on this device, same size and format (checked
-        // above and at open); the slot is ours in `Writing`, and the context is
-        // multithread-protected.
-        unsafe {
-            device
-                .device_context
-                .CopyResource(&self.slots[index].texture, surface)
-        };
-        // The host's reads of this slot wait on the GPU for this signal; the flush submits it
-        // now instead of at the next batch.
-        // SAFETY: the fence and the context are this device's.
-        let signalled = unsafe { fences.context.Signal(&fences.written, u64::from(seq)) };
-        // SAFETY: a plain flush of the multithread-protected immediate context.
-        unsafe { device.device_context.Flush() };
-        if let Err(e) = signalled {
-            dbglog!("[bvdd] frame ring: written fence signal failed: {e:?}");
-            picker.abandon_fenced(&header, index, seq);
-            return Self::device_failed(device, &header);
-        }
-        header.write_slot(index, Self::meta(seq, frame));
-        if !picker.publish_fenced(&header, index, seq) {
-            dbglog!("[bvdd] frame ring: slot {index} changed under the driver; frame dropped");
-            if count_drop {
-                header.count_dropped();
-            }
-            return Pushed::Dropped;
-        }
-        header.publish(Token {
-            generation: self.handles.generation,
-            seq,
-            slot: index as u8,
-        });
-        Pushed::Published
-    }
-
-    /// Publish through the default keyed-mutex transport.
+    /// Publish through the keyed-mutex hand-over.
     fn publish_keyed(
         &self,
         picker: &mut Picker,
@@ -495,7 +337,7 @@ impl OpenRing {
     ) -> Pushed {
         let header = self.handles.header();
         let slots = &self.slots;
-        let mutex = |s: usize| slots[s].mutex.as_ref().expect("a keyed-mutex ring's slot");
+        let mutex = |s: usize| &slots[s].mutex;
         let Some(claim) = picker.claim(|s, key| try_acquire(mutex(s), key)) else {
             if count_drop {
                 header.count_dropped();

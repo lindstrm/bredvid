@@ -1,5 +1,5 @@
-//! Frame-ring control IOCTL payloads (`IOCTL_SET_FRAME_RING`, `IOCTL_SET_FENCE_RING`,
-//! `IOCTL_CLEAR_FRAME_RING_GENERATION`).
+//! Frame-ring control payloads: `IOCTL_CLEAR_FRAME_RING_GENERATION`'s input, and the
+//! keyed-mutex ring the driver adopts once `IOCTL_CREATE_NAMED_RING` has created it.
 //!
 //! Part of Rubylight's virtual display control plane, based on punktfunk's `pf-driver-proto`
 //! by Enrico Bühler (unom), MIT OR Apache-2.0 (<https://github.com/unom/punktfunk>).
@@ -40,8 +40,11 @@ impl ClearFrameRingRequest {
     }
 }
 
-/// [`super::IOCTL_SET_FRAME_RING`] input. Every handle is a value in the driver's WUDFHost,
-/// already duplicated there by the host.
+/// A keyed-mutex ring as the driver adopts it: what
+/// [`super::CreateNamedRingRequest::frame_ring_request`] makes of a named ring once its
+/// objects exist. Every handle is the driver's own, created in its WUDFHost; no IOCTL carries
+/// this struct (Rubylight's `IOCTL_SET_FRAME_RING`, which took the handle values from the
+/// caller, is gone).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SetFrameRingRequest {
     pub session_id: u64,
@@ -53,7 +56,7 @@ pub struct SetFrameRingRequest {
     pub height: u32,
     /// A `DXGI_FORMAT`: [`ring::FORMAT_BGRA8`] or [`ring::FORMAT_RGBA16F`].
     pub format: u32,
-    /// Bytes the host mapped for the header section, at least [`ring::HEADER_BYTES`].
+    /// Bytes of the header section, at least [`ring::HEADER_BYTES`].
     pub header_bytes: u32,
     /// The adapter the textures were created on, which must be the one rendering the
     /// monitor.
@@ -68,54 +71,6 @@ pub struct SetFrameRingRequest {
 }
 
 impl SetFrameRingRequest {
-    pub const SIZE: usize = 128;
-
-    #[must_use]
-    pub fn encode(&self) -> [u8; Self::SIZE] {
-        let mut w = Writer::new()
-            .u64(self.session_id)
-            .u32(self.generation)
-            .u32(self.slot_count)
-            .u32(self.width)
-            .u32(self.height)
-            .u32(self.format)
-            .u32(self.header_bytes)
-            .u32(self.adapter_luid_low)
-            .i32(self.adapter_luid_high)
-            .u64(self.header_section)
-            .u64(self.event);
-        for texture in self.textures {
-            w = w.u64(texture);
-        }
-        w.u64(0).finish()
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
-        let mut r = Reader::new(bytes, Self::SIZE)?;
-        let mut request = Self {
-            session_id: r.u64(),
-            generation: r.u32(),
-            slot_count: r.u32(),
-            width: r.u32(),
-            height: r.u32(),
-            format: r.u32(),
-            header_bytes: r.u32(),
-            adapter_luid_low: r.u32(),
-            adapter_luid_high: r.i32(),
-            header_section: r.u64(),
-            event: r.u64(),
-            textures: [0; ring::MAX_SLOTS],
-        };
-        for texture in &mut request.textures {
-            *texture = r.u64();
-        }
-        if r.u64() != 0 {
-            return Err(WireError::Invalid("reserved"));
-        }
-        request.validate()?;
-        Ok(request)
-    }
-
     pub fn validate(&self) -> Result<(), WireError> {
         if self.session_id == 0 {
             return Err(WireError::Invalid("session id"));
@@ -148,81 +103,12 @@ impl SetFrameRingRequest {
         Ok(())
     }
 
-    /// Every handle value the request carries, for the host to close remotely when the
-    /// driver refused it.
+    /// Every handle value the request carries, for the driver to close when a ring it
+    /// created is not adopted after all.
     pub fn handles(&self) -> impl Iterator<Item = u64> + '_ {
         [self.header_section, self.event]
             .into_iter()
             .chain(self.textures.iter().copied())
-            .filter(|&h| h != 0)
-    }
-}
-
-/// [`super::IOCTL_SET_FENCE_RING`] input: a ring of plain shared textures (no keyed mutex) and the
-/// two shared fences that order access to them, every handle a value in the driver's WUDFHost.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SetFenceRingRequest {
-    /// The ring as a keyed-mutex request would describe it.
-    pub ring: SetFrameRingRequest,
-    /// The driver signals it with a frame's sequence once that frame's copy is done.
-    pub written_fence: u64,
-    /// The host signals it once its reads of a slot are done, with the value it records in
-    /// the slot's state.
-    pub released_fence: u64,
-}
-
-impl SetFenceRingRequest {
-    pub const SIZE: usize = SetFrameRingRequest::SIZE + 24;
-
-    #[must_use]
-    pub fn encode(&self) -> [u8; Self::SIZE] {
-        Writer::new()
-            .bytes(&self.ring.encode())
-            .u64(self.written_fence)
-            .u64(self.released_fence)
-            .u64(0)
-            .finish()
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
-        let mut r = Reader::new(bytes, Self::SIZE)?;
-        let ring = SetFrameRingRequest::decode(&r.take::<{ SetFrameRingRequest::SIZE }>())?;
-        let request = Self {
-            ring,
-            written_fence: r.u64(),
-            released_fence: r.u64(),
-        };
-        if r.u64() != 0 {
-            return Err(WireError::Invalid("reserved"));
-        }
-        request.validate()?;
-        Ok(request)
-    }
-
-    pub fn validate(&self) -> Result<(), WireError> {
-        self.ring.validate()?;
-        if self.written_fence == 0
-            || self.released_fence == 0
-            || self.written_fence == self.released_fence
-        {
-            return Err(WireError::Invalid("fences"));
-        }
-        if self
-            .handles()
-            .enumerate()
-            .any(|(index, handle)| self.handles().take(index).any(|earlier| earlier == handle))
-        {
-            return Err(WireError::Invalid("duplicate handles"));
-        }
-        Ok(())
-    }
-
-    /// Every handle value the request carries, for the host to close remotely when the
-    /// driver refused it.
-    pub fn handles(&self) -> impl Iterator<Item = u64> + '_ {
-        self.ring
-            .handles()
-            .chain([self.written_fence, self.released_fence])
             .filter(|&h| h != 0)
     }
 }

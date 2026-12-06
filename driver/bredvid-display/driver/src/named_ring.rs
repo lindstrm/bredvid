@@ -2,14 +2,15 @@
 //! (`bredvid_display_proto::control::CreateNamedRingRequest`).
 //!
 //! Bredvid's host runs as the logged-in user, so it cannot duplicate handles into this
-//! WUDFHost (LocalService) the way Rubylight's service-hosted host does for
-//! `IOCTL_SET_FRAME_RING`. Instead the driver creates the ring here: a header section, an
+//! WUDFHost (LocalService) the way Rubylight's service-hosted host does for its
+//! `IOCTL_SET_FRAME_RING` (which Bredvid's copy dropped). Instead the driver creates the ring
+//! here: a header section, an
 //! event and keyed-mutex textures on the adapter the host names (the one rendering the
 //! monitor), each a named object in the global namespace (`Global\` needs no privilege in
 //! session 0, where WUDFHost runs) with the security descriptor `RING_OBJECT_SDDL`, which
 //! admits interactive users. The host opens them by the names `ring_object_name` derives
-//! from the random nonce in the reply. The handles created here then go through the
-//! unchanged `RingHandles::adopt`, exactly as a host's duplicated handles would.
+//! from the random nonce in the reply. The handles created here then go through
+//! `RingHandles::adopt`.
 //!
 //! Only `windows` and the proto crate are used, so this file can be type-checked outside the
 //! WDK build.
@@ -19,7 +20,7 @@ use core::sync::atomic::AtomicU64;
 use bredvid_display_proto::control::{
     CreateNamedRingRequest, RING_OBJECT_SDDL, RingObject, SetFrameRingRequest, ring_object_name,
 };
-use bredvid_display_proto::ring::{self, Header, Kind, Layout};
+use bredvid_display_proto::ring::{self, Header, Layout};
 use windows::Win32::Foundation::{
     CloseHandle, E_FAIL, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
     LocalFree,
@@ -116,7 +117,7 @@ fn fresh() -> Result<()> {
     Ok(())
 }
 
-/// Lay out the header as a host would before `IOCTL_SET_FRAME_RING`.
+/// Lay out the header, which Rubylight's host did before handing a ring over.
 fn init_header(section: HANDLE, req: &CreateNamedRingRequest) -> Result<()> {
     // SAFETY: `section` is the live section just created, at least HEADER_BYTES long.
     let view = unsafe {
@@ -138,7 +139,6 @@ fn init_header(section: HANDLE, req: &CreateNamedRingRequest) -> Result<()> {
     let words = unsafe { core::slice::from_raw_parts(words, ring::HEADER_WORDS) };
     if let Some(header) = Header::new(words) {
         header.init(Layout {
-            kind: Kind::KeyedMutex,
             slot_count: req.slot_count,
             width: req.width,
             height: req.height,

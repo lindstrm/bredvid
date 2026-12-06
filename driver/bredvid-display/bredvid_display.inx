@@ -49,6 +49,9 @@ HKR, , "UpperFilters", %REG_MULTI_SZ%, "IndirectKmd"
 ; enough for CreateFile with GENERIC_READ | GENERIC_WRITE and the FILE_ANY_ACCESS IOCTLs),
 ; because Bredvid's host runs unelevated as the logged-in user. Rubylight's INF stops at
 ; SY and BA because its host is a service. Network logons and other services stay out.
+; Every verb reaches only the caller's own monitors, and none takes a handle value from the
+; caller (Rubylight's that did are removed), so this grant can't aim the driver at handles
+; it holds for someone else.
 HKR, , "Security", , "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
 
 [BredvidDisplay_Install.NT.Services]

@@ -1162,12 +1162,16 @@ fn pick(
         return Ok((source, display, id, None));
     }
     let deadline = Instant::now() + vdd::BUDGET;
+    // A takeover joins this session before the newcomer starts, so stop
+    // waiting for Windows as soon as the session is told to stop.
+    let cancel = || live.stop_reason().is_some();
     let monitor = idd::Monitor::create(
         &hello.device_id,
         hello.width,
         hello.height,
         hello.fps,
         deadline,
+        &cancel,
         &|l| ctx.log(l),
     )?;
     let (width, height) = monitor.size();

@@ -1,7 +1,7 @@
 //! Synchronous handoff between control-plane ring clears and the swap-chain worker.
 //!
 //! When `IOCTL_CLEAR_FRAME_RING` or `IOCTL_CLEAR_FRAME_RING_GENERATION` removes a ring,
-//! the host drops its D3D12/D3D11 shared textures and fences immediately after the IOCTL
+//! the host may drop its view of the shared textures immediately after the IOCTL
 //! returns. Returning while `bvdd-swapchain` still has GPU commands referencing those
 //! resources (or still holds `OpenRing`/`RingHandles`) causes cross-process GPU MMU faults
 //! (`nvlddmkm` Event 13 / TDR `153`) on NVIDIA GPUs.

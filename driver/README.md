@@ -42,9 +42,9 @@ the frame ring, sleep and device recovery, and the install-on-the-PC signing tri
 | Hardware ID | `Root\BredvidDisplay` |
 | UMDF service | `BredvidDisplay` |
 | Files | `bredvid_display.inf`, `bredvid_display.dll`, `bredvid_display.cat` |
-| Control interface | `{b1ffb301-5738-4226-96c9-1653348bc4da}`, IOCTL functions `0xB00`-`0xB0E`, `0xB10` |
+| Control interface | `{b1ffb301-5738-4226-96c9-1653348bc4da}`, IOCTL functions `0xB00`-`0xB05`, `0xB07`-`0xB0B`, `0xB10` |
 | Monitor EDID | manufacturer `BVD`, name `Bredvid` |
-| Install state | `HKLM\SOFTWARE\Bredvid\Display` (`LocalSigner`, `Installed`, `Problem`) |
+| Install state | `HKLM\SOFTWARE\Bredvid\Display` (`LocalSigner`) |
 | Driver log tag, knobs | `[bvdd]`, `BVDD_DEBUG_LOG` etc., file `bvdd-driver.log` |
 
 None of these collide with Rubylight, punktfunk, libvirtualdisplay or the Virtual Display
@@ -52,14 +52,15 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
 
 ## What Bredvid changed
 
-1. **Identity.** Every name in the table above, the magics (`BVDD`, `BVDDRING`,
-   `BVDDCURS`), the adapter's endpoint name ("Bredvid Display Adapter"), the INF strings,
-   the self-signed certificate's subject and the install script's messages.
+1. **Identity.** Every name in the table above, the magics (`BVDD`, `BVDDRING`), the
+   adapter's endpoint name ("Bredvid Display Adapter"), the INF strings, the self-signed
+   certificate's subject and the install script's messages.
 2. **Who may open the control device.** Rubylight's host is a service, so its INF admits only
    SYSTEM and administrators. Bredvid's host runs unelevated as the logged-in user, so the INF
    sets `HKR,,Security` to `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`: interactive users get
    read and write, which `CreateFile(GENERIC_READ | GENERIC_WRITE)` and the
-   `FILE_ANY_ACCESS` IOCTLs need. Network logons and other services stay out.
+   `FILE_ANY_ACCESS` IOCTLs need. Network logons and other services stay out. That is safe
+   only because no verb left takes a handle value from the caller (point 4).
 3. **`IOCTL_CREATE_NAMED_RING` (`0xB10`, `CAP_NAMED_RING`).** Rubylight's host creates the
    frame ring's textures, header section and event and duplicates the handles into the
    driver's WUDFHost. A standard user can't: WUDFHost runs as LocalService, so
@@ -69,21 +70,29 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    textures on the adapter the host names (the GPU that renders the monitor, from
    `IOCTL_QUERY_MONITOR`), as named objects `Global\BredvidDisplay-<random nonce>-header`,
    `-event`, `-slot<n>`, each with the security descriptor
-   `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)`. WUDFHost runs in session 0, where `Global\`
-   needs no privilege. It initialises the header as a host would and passes its own handles
-   through Rubylight's unchanged `RingHandles::adopt` and `Monitor::set_ring`, so the
-   swap-chain worker and the keyed-mutex hand-over are exactly Rubylight's. The reply carries
-   the nonce; the host opens the objects by name (`OpenFileMapping`, `OpenEvent`,
-   `ID3D11Device1::OpenSharedResourceByName`). Rubylight's `IOCTL_SET_FRAME_RING` still works
-   for a host that can duplicate handles.
-4. **Build.** `driver/build.rs` no longer compiles Rubylight's VERSIONINFO resource: it came
+   `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGWGX;;;IU)`: interactive users may open them but not
+   change their DACL or owner (`GX` is what gives the event `SYNCHRONIZE`). WUDFHost runs in
+   session 0, where `Global\` needs no privilege. It initialises the header as a host would
+   and passes its own handles through Rubylight's `RingHandles::adopt` and
+   `Monitor::set_ring`, so the swap-chain worker and the keyed-mutex hand-over are exactly
+   Rubylight's. The reply carries the nonce; the host opens the objects by name
+   (`OpenFileMapping`, `OpenEvent`, `ID3D11Device1::OpenSharedResourceByName`).
+4. **No verb takes a handle from the caller.** Rubylight's `IOCTL_SET_FRAME_RING`,
+   `IOCTL_SET_FENCE_RING` and `IOCTL_SET_HARDWARE_CURSOR` take raw handle values and adopt
+   whatever they point to in WUDFHost. That was safe for Rubylight, whose device only SYSTEM
+   and administrators can open and whose host duplicates real handles in. Here interactive
+   users can open the device and can't duplicate handles in, so all those verbs could do is
+   aim the driver at handles WUDFHost already holds (another monitor's ring), which it would
+   then write into and close. Bredvid's host never used them, so they are gone, together with
+   the fence ring and the hardware cursor code only they reached; their numbers answer
+   `STATUS_NOT_SUPPORTED`.
+5. **Build.** `driver/build.rs` no longer compiles Rubylight's VERSIONINFO resource: it came
    from a file outside the driver's directory and existed for SignPath. The version is the
    INF's `DriverVer`. The windows crate gets `Win32_Security_Authorization` and
    `Win32_Security_Cryptography` for the named ring.
 
-Nothing else in the driver changed. The hardware cursor stays opt-in per monitor
-(`IOCTL_SET_HARDWARE_CURSOR`), and Bredvid's host never opts in, so IddCx never gets hardware
-cursor caps and Windows draws the pointer into the frames.
+Nothing else in the driver changed. Without the hardware cursor code IddCx never gets hardware
+cursor caps, so Windows draws the pointer into the frames.
 
 ## How frames reach the host
 
@@ -107,7 +116,7 @@ cursor caps and Windows draws the pointer into the frames.
 ## Build
 
 GitHub Actions builds it: [`.github/workflows/driver.yml`](../.github/workflows/driver.yml)
-runs on pushes to `display-driver` that touch `driver/**` (or by hand), on `windows-2022`
+runs on pull requests and pushes to `main` that touch `driver/**` (or by hand), on `windows-2022`
 (which has the WDK 10.0.26100 that matches its SDK), with LLVM for bindgen and the pinned
 `1.98.1-x86_64-pc-windows-msvc` toolchain. It builds the **unsigned** package, checks the DLL
 is not linked with `/INTEGRITYCHECK`, and uploads the artifact `bredvid-display-<sha>`: the
@@ -162,8 +171,11 @@ Limits:
 - Protected content may still be black if Windows wants output protection (OPM/HDCP) from the
   display: the driver has no `EvtIddCxMonitorOPM*` callbacks. That is what the test finds out.
 - Any interactive user on the PC may open the control device and the frame-ring objects (the
-  `IU` grant). Tightening that to the requesting user (its SID via `WdfRequestImpersonate`)
-  is a follow-up.
+  `IU` grant). On the device that only reaches the caller's own monitors, but another
+  logged-on user (fast user switching, RDP) could open this user's ring and read its frames:
+  the names are random but `\BaseNamedObjects` lists them. Narrowing the ring objects to the
+  requesting user (its SID via `WdfRequestImpersonate`) comes before the driver is the
+  default.
 - The monitor is always called "Bredvid" (one EDID name for every device).
 - If Windows shows the display at another size than asked, the session ends after 3 s with a
   message instead of following the new size; HDR on the display ends it too.

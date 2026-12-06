@@ -147,31 +147,6 @@ iddcx_ddi!(
     ) @ IddCxMonitorUpdateModes2TableIndex as PFN_IDDCXMONITORUPDATEMODES2
 );
 iddcx_ddi!(
-    /// Enable, update, or disable hardware cursor support on a monitor path.
-    IddCxMonitorSetupHardwareCursor(
-        monitor: iddcx::IDDCX_MONITOR,
-        in_args: *const iddcx::IDARG_IN_SETUP_HWCURSOR,
-    ) @ IddCxMonitorSetupHardwareCursorTableIndex as PFN_IDDCXMONITORSETUPHARDWARECURSOR
-);
-iddcx_ddi!(
-    /// Query the latest hardware cursor shape, visibility, and position (IddCx 1.7+).
-    IddCxMonitorQueryHardwareCursor2(
-        monitor: iddcx::IDDCX_MONITOR,
-        in_args: *const iddcx::IDARG_IN_QUERY_HWCURSOR,
-        out_args: *mut iddcx::IDARG_OUT_QUERY_HWCURSOR2,
-    ) @ IddCxMonitorQueryHardwareCursor2TableIndex as PFN_IDDCXMONITORQUERYHARDWARECURSOR2
-);
-iddcx_ddi!(
-    /// Query the latest hardware cursor shape, visibility, position, and HDR `SdrWhiteLevel`
-    /// (IddCx 1.10+). Check [`query_hardware_cursor3_available`] before calling and fall back
-    /// to [`IddCxMonitorQueryHardwareCursor2`] when unavailable.
-    IddCxMonitorQueryHardwareCursor3(
-        monitor: iddcx::IDDCX_MONITOR,
-        in_args: *const iddcx::IDARG_IN_QUERY_HWCURSOR,
-        out_args: *mut iddcx::IDARG_OUT_QUERY_HWCURSOR3,
-    ) @ IddCxMonitorQueryHardwareCursor3TableIndex as PFN_IDDCXMONITORQUERYHARDWARECURSOR3
-);
-iddcx_ddi!(
     /// Bind a D3D device to an assigned swap chain. HRESULT-shaped; a failure means the OS
     /// already unassigned it.
     IddCxSwapChainSetDevice(
@@ -238,97 +213,6 @@ pub const fn function_available(index: u32, client_newer: bool, count: u32) -> b
     !client_newer || index < count
 }
 
-/// Which `IddCxMonitorQueryHardwareCursor*` DDI the running IddCx table offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueryHardwareCursorVariant {
-    /// IddCx 1.10+ (`IddCxMonitorQueryHardwareCursor3`, includes HDR `SdrWhiteLevel`).
-    V3,
-    /// IddCx 1.7+ (`IddCxMonitorQueryHardwareCursor2`).
-    V2,
-    /// Neither query DDI is present in the framework table.
-    None,
-}
-
-/// Choose the newest hardware-cursor query DDI available in a framework table with
-/// `(client_newer, count)`.
-#[must_use]
-pub const fn select_query_hardware_cursor(
-    client_newer: bool,
-    count: u32,
-) -> QueryHardwareCursorVariant {
-    if function_available(
-        iddcx::_IDDFUNCENUM::IddCxMonitorQueryHardwareCursor3TableIndex as u32,
-        client_newer,
-        count,
-    ) {
-        QueryHardwareCursorVariant::V3
-    } else if function_available(
-        iddcx::_IDDFUNCENUM::IddCxMonitorQueryHardwareCursor2TableIndex as u32,
-        client_newer,
-        count,
-    ) {
-        QueryHardwareCursorVariant::V2
-    } else {
-        QueryHardwareCursorVariant::None
-    }
-}
-
-/// Check whether `index` is inside the running framework's DDI table and populated.
-///
-/// # Safety
-/// Only valid once the IddCx runtime has loaded the driver, and `index` must be a valid
-/// `_IDDFUNCENUM` slot within the linked stub's table.
-#[inline]
-unsafe fn table_slot_available(index: i32) -> bool {
-    if index < 0 {
-        return false;
-    }
-    // SAFETY: valid after load (this function's contract).
-    let (newer, count) = unsafe { (client_newer_than_framework(), function_count()) };
-    if !function_available(index as u32, newer, count) {
-        return false;
-    }
-    // SAFETY: `index` is inside the linked stub's table and below the framework's count;
-    // `PFN_IDD_CX` matches the width of every slot in `IddFunctions`.
-    let slot: iddcx::PFN_IDD_CX = unsafe { ddi(index) };
-    slot.is_some()
-}
-
-/// Whether `IddCxMonitorSetupHardwareCursor` is populated in the running IddCx table.
-///
-/// # Safety
-/// Only valid once the IddCx runtime has loaded the driver.
-#[must_use]
-pub unsafe fn setup_hardware_cursor_available() -> bool {
-    // SAFETY: `IddCxMonitorSetupHardwareCursorTableIndex` is an always-available slot in the
-    // linked stub; valid after load.
-    unsafe { table_slot_available(iddcx::_IDDFUNCENUM::IddCxMonitorSetupHardwareCursorTableIndex) }
-}
-
-/// Whether `IddCxMonitorQueryHardwareCursor3` (IddCx 1.10+) is populated in the running
-/// IddCx table; fall back to [`query_hardware_cursor2_available`] when false.
-///
-/// # Safety
-/// Only valid once the IddCx runtime has loaded the driver.
-#[must_use]
-pub unsafe fn query_hardware_cursor3_available() -> bool {
-    // SAFETY: `IddCxMonitorQueryHardwareCursor3TableIndex` is within the linked 1.10 stub and
-    // guarded by `function_available` before the slot is read.
-    unsafe { table_slot_available(iddcx::_IDDFUNCENUM::IddCxMonitorQueryHardwareCursor3TableIndex) }
-}
-
-/// Whether `IddCxMonitorQueryHardwareCursor2` (IddCx 1.7+) is populated in the running
-/// IddCx table.
-///
-/// # Safety
-/// Only valid once the IddCx runtime has loaded the driver.
-#[must_use]
-pub unsafe fn query_hardware_cursor2_available() -> bool {
-    // SAFETY: `IddCxMonitorQueryHardwareCursor2TableIndex` is within the linked 1.10 stub and
-    // guarded by `function_available` before the slot is read.
-    unsafe { table_slot_available(iddcx::_IDDFUNCENUM::IddCxMonitorQueryHardwareCursor2TableIndex) }
-}
-
 /// `IDARG_OUT_FEATURES_SUPPORTED` from the IddCx 1.11 header, which the WDK these bindings
 /// come from (IddCx 1.10) does not have.
 #[repr(C)]
@@ -386,9 +270,7 @@ pub unsafe fn check_os_feature_support(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        QueryHardwareCursorVariant, function_available, iddcx, select_query_hardware_cursor,
-    };
+    use super::function_available;
 
     #[test]
     fn a_driver_not_newer_than_the_framework_has_every_ddi_of_its_table() {
@@ -403,33 +285,6 @@ mod tests {
         assert!(!function_available(36, true, 36));
         assert!(function_available(36, true, 37));
         assert!(!function_available(36, true, 0));
-    }
-
-    #[test]
-    fn hardware_cursor_query_falls_back_from_v3_to_v2_by_table_count() {
-        let v3_idx = iddcx::_IDDFUNCENUM::IddCxMonitorQueryHardwareCursor3TableIndex as u32;
-        let v2_idx = iddcx::_IDDFUNCENUM::IddCxMonitorQueryHardwareCursor2TableIndex as u32;
-        assert!(v2_idx < v3_idx);
-        assert_eq!(
-            select_query_hardware_cursor(false, 0),
-            QueryHardwareCursorVariant::V3
-        );
-        assert_eq!(
-            select_query_hardware_cursor(true, v3_idx + 1),
-            QueryHardwareCursorVariant::V3
-        );
-        assert_eq!(
-            select_query_hardware_cursor(true, v3_idx),
-            QueryHardwareCursorVariant::V2
-        );
-        assert_eq!(
-            select_query_hardware_cursor(true, v2_idx + 1),
-            QueryHardwareCursorVariant::V2
-        );
-        assert_eq!(
-            select_query_hardware_cursor(true, v2_idx),
-            QueryHardwareCursorVariant::None
-        );
     }
 }
 
@@ -465,12 +320,6 @@ assert_sized!(
     IDARG_IN_RELEASEANDACQUIREBUFFER2,
     IDARG_OUT_RELEASEANDACQUIREBUFFER2,
     IDDCX_METADATA2,
-    IDDCX_CURSOR_CAPS,
-    IDARG_IN_SETUP_HWCURSOR,
-    IDDCX_CURSOR_SHAPE_INFO,
-    IDARG_IN_QUERY_HWCURSOR,
-    IDARG_OUT_QUERY_HWCURSOR2,
-    IDARG_OUT_QUERY_HWCURSOR3,
 );
 
 /// Every client-config callback type must exist and stay a nullable `extern fn`.
@@ -498,8 +347,3 @@ assert_pfn!(
 // The FP16 adapter flag and the high-colour target cap gate the whole `*2` callback set.
 const _: u32 = iddcx::IDDCX_ADAPTER_FLAGS::IDDCX_ADAPTER_FLAGS_CAN_PROCESS_FP16;
 const _: u32 = iddcx::IDDCX_TARGET_CAPS::IDDCX_TARGET_CAPS_HIGH_COLOR_SPACE;
-// Hardware cursor capability and shape-type enums used by the cursor worker.
-const _: u32 = iddcx::IDDCX_XOR_CURSOR_SUPPORT::IDDCX_XOR_CURSOR_SUPPORT_NONE;
-const _: u32 = iddcx::IDDCX_XOR_CURSOR_SUPPORT::IDDCX_XOR_CURSOR_SUPPORT_FULL;
-const _: u32 = iddcx::IDDCX_CURSOR_SHAPE_TYPE::IDDCX_CURSOR_SHAPE_TYPE_MASKED_COLOR;
-const _: u32 = iddcx::IDDCX_CURSOR_SHAPE_TYPE::IDDCX_CURSOR_SHAPE_TYPE_ALPHA;

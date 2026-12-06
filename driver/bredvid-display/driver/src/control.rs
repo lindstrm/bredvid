@@ -6,19 +6,22 @@
 //! [`dispatch`] wraps the raw request in a [`Request`] token once and hands it to a handler
 //! by value; completing consumes the token, so every path completes exactly once. Every verb
 //! is scoped to the calling process, and every IOCTL counts as that process's heartbeat.
+//!
+//! Bredvid: no verb takes a handle value from the caller. Rubylight's `IOCTL_SET_FRAME_RING`,
+//! `IOCTL_SET_FENCE_RING` and `IOCTL_SET_HARDWARE_CURSOR` adopted whatever handles their
+//! request named; Bredvid's host, unelevated, can't duplicate real handles into this
+//! WUDFHost, so all they could do here is aim the driver at handles it already holds. They
+//! fall through to `STATUS_NOT_SUPPORTED`.
 
 use bredvid_display_proto::control::{
-    self, AddReply, AddRequest, CAP_FENCE_RING, CAP_FRAME_RING, CAP_HARDWARE_CURSOR, CAP_HDR,
-    CAP_NAMED_RING, CAP_SCOPED_CLEAR, CAP_UPDATE_MODES, ClearFrameRingRequest,
-    ClearHardwareCursorRequest, CreateNamedRingReply, CreateNamedRingRequest, INFO_MAGIC,
-    InfoReply, RenderAdapterRequest, SessionRequest, SetFenceRingRequest, SetFrameRingRequest,
-    SetHardwareCursorRequest, UpdateModesRequest,
+    self, AddReply, AddRequest, CAP_HDR, CAP_NAMED_RING, CAP_SCOPED_CLEAR, CAP_UPDATE_MODES,
+    ClearFrameRingRequest, CreateNamedRingReply, CreateNamedRingRequest, INFO_MAGIC, InfoReply,
+    RenderAdapterRequest, SessionRequest, UpdateModesRequest,
 };
 use bredvid_display_proto::{PROTOCOL_VERSION, modes, ring};
 use wdk_sys::{NTSTATUS, WDFREQUEST};
 
 use crate::frame_ring::RingHandles;
-use crate::hardware_cursor::CursorHandles;
 use crate::wdf::Request;
 use crate::{
     STATUS_BUFFER_TOO_SMALL, STATUS_INVALID_PARAMETER, STATUS_NOT_FOUND, STATUS_NOT_SUPPORTED,
@@ -50,13 +53,7 @@ pub unsafe fn dispatch(request: WDFREQUEST, ioctl_code: u32) {
                 watchdog_timeout_ms: crate::watchdog::WATCHDOG_TIMEOUT_S * 1000,
                 max_monitors: modes::MAX_MONITOR_ID,
                 max_ring_slots: ring::MAX_SLOTS as u32,
-                caps: CAP_FRAME_RING
-                    | CAP_HDR
-                    | CAP_UPDATE_MODES
-                    | CAP_SCOPED_CLEAR
-                    | CAP_FENCE_RING
-                    | CAP_HARDWARE_CURSOR
-                    | CAP_NAMED_RING,
+                caps: CAP_HDR | CAP_UPDATE_MODES | CAP_SCOPED_CLEAR | CAP_NAMED_RING,
                 driver_version: driver_version(),
             };
             reply_with(request, &reply.encode());
@@ -111,32 +108,6 @@ pub unsafe fn dispatch(request: WDFREQUEST, ioctl_code: u32) {
             };
             request.complete(st);
         }
-        control::IOCTL_SET_FENCE_RING => {
-            match read(
-                &request,
-                SetFenceRingRequest::SIZE,
-                SetFenceRingRequest::decode,
-            ) {
-                Ok(r) => set_ring(
-                    owner,
-                    request,
-                    &r.ring,
-                    Some((r.written_fence, r.released_fence)),
-                ),
-                Err(st) => request.complete(st),
-            }
-        }
-        // The default keyed-mutex transport, also used by hosts before CAP_FENCE_RING.
-        control::IOCTL_SET_FRAME_RING => {
-            match read(
-                &request,
-                SetFrameRingRequest::SIZE,
-                SetFrameRingRequest::decode,
-            ) {
-                Ok(r) => set_ring(owner, request, &r, None),
-                Err(st) => request.complete(st),
-            }
-        }
         // Bredvid: the ring made here, for a host that runs as the logged-in user.
         control::IOCTL_CREATE_NAMED_RING => {
             match read(
@@ -160,27 +131,6 @@ pub unsafe fn dispatch(request: WDFREQUEST, ioctl_code: u32) {
                 Ok(r) => {
                     crate::monitor::clear_frame_ring_generation(owner, r.session_id, r.generation)
                 }
-                Err(st) => st,
-            };
-            request.complete(st);
-        }
-        control::IOCTL_SET_HARDWARE_CURSOR => {
-            match read(
-                &request,
-                SetHardwareCursorRequest::SIZE,
-                SetHardwareCursorRequest::decode,
-            ) {
-                Ok(r) => set_hardware_cursor(owner, request, &r),
-                Err(st) => request.complete(st),
-            }
-        }
-        control::IOCTL_CLEAR_HARDWARE_CURSOR => {
-            let st = match read(
-                &request,
-                ClearHardwareCursorRequest::SIZE,
-                ClearHardwareCursorRequest::decode,
-            ) {
-                Ok(r) => crate::monitor::clear_hardware_cursor(owner, r.session_id, r.generation),
                 Err(st) => st,
             };
             request.complete(st);
@@ -272,8 +222,8 @@ fn add(owner: u32, request: Request) {
                 adapter_luid_high: luid_high,
                 target_id,
                 monitor_id,
-                // This WUDFHost, where the host duplicates the ring's handles. It is ours
-                // alone (`ProcessSharingDisabled`) and dies with the device.
+                // This WUDFHost, where Rubylight's host duplicated ring handles; Bredvid's
+                // host doesn't use it. It is ours alone (`ProcessSharingDisabled`).
                 wudf_pid: std::process::id(),
             };
             reply_with(request, &reply.encode());
@@ -282,50 +232,10 @@ fn add(owner: u32, request: Request) {
     }
 }
 
-/// `IOCTL_SET_FENCE_RING` and `IOCTL_SET_FRAME_RING`: adopt the ring's handles (with a fence
-/// ring's `(written, released)` fences) for the caller's monitor. Success means the driver
-/// owns every handle in the request; any failure means it owns none.
-fn set_ring(owner: u32, request: Request, req: &SetFrameRingRequest, fences: Option<(u64, u64)>) {
-    let Some(monitor) = crate::monitor::find_session(owner, req.session_id) else {
-        request.complete(STATUS_NOT_FOUND);
-        return;
-    };
-    let handles = match RingHandles::adopt(req, fences) {
-        Ok(h) => h,
-        Err(st) => {
-            request.complete(st);
-            return;
-        }
-    };
-    let kind = handles.kind();
-    match monitor.set_ring(handles) {
-        Ok(displaced) => {
-            dbglog!(
-                "[bvdd] SET_FRAME_RING: target {} {:?} ring {} ({} slots {}x{} format {})",
-                monitor.target_id(),
-                kind,
-                req.generation,
-                req.slot_count,
-                req.width,
-                req.height,
-                req.format
-            );
-            // The old ring's handles close once the worker lets go of it too.
-            drop(displaced);
-            request.complete(STATUS_SUCCESS);
-        }
-        Err(handles) => {
-            // Torn down meanwhile: give the handles back for the host to reap without closing.
-            handles.into_unowned();
-            request.complete(STATUS_NOT_FOUND);
-        }
-    }
-}
-
 /// `IOCTL_CREATE_NAMED_RING` (Bredvid): create a keyed-mutex ring as named objects on the
-/// requested adapter ([`crate::named_ring`]), adopt it as `IOCTL_SET_FRAME_RING` would and
-/// reply with the nonce its names derive from. The driver owns every object it made: on any
-/// failure they are closed again.
+/// requested adapter ([`crate::named_ring`]), adopt it for the caller's monitor and reply with
+/// the nonce its names derive from. The driver owns every object it made: on any failure they
+/// are closed again.
 fn create_named_ring(owner: u32, request: Request, req: &CreateNamedRingRequest) {
     let Some(monitor) = crate::monitor::find_session(owner, req.session_id) else {
         request.complete(STATUS_NOT_FOUND);
@@ -352,7 +262,7 @@ fn create_named_ring(owner: u32, request: Request, req: &CreateNamedRingRequest)
             return;
         }
     };
-    let handles = match RingHandles::adopt(&created.request, None) {
+    let handles = match RingHandles::adopt(&created.request) {
         Ok(h) => h,
         Err(st) => {
             crate::named_ring::close(&created.request);
@@ -381,39 +291,6 @@ fn create_named_ring(owner: u32, request: Request, req: &CreateNamedRingRequest)
             // Torn down meanwhile: these handles are ours, so they close here.
             drop(handles);
             request.complete(STATUS_NOT_FOUND);
-        }
-    }
-}
-
-/// `IOCTL_SET_HARDWARE_CURSOR`: adopt the cursor section and event handles and start the
-/// monitor's hardware-cursor worker. Success means the driver owns every handle in the
-/// request; any failure means it owns none.
-fn set_hardware_cursor(owner: u32, request: Request, req: &SetHardwareCursorRequest) {
-    let Some(monitor) = crate::monitor::find_session(owner, req.session_id) else {
-        request.complete(STATUS_NOT_FOUND);
-        return;
-    };
-    let handles = match CursorHandles::adopt(req) {
-        Ok(h) => h,
-        Err(st) => {
-            request.complete(st);
-            return;
-        }
-    };
-    match monitor.set_hardware_cursor(handles) {
-        Ok(()) => {
-            dbglog!(
-                "[bvdd] SET_HARDWARE_CURSOR: target {} gen {} ({}x{})",
-                monitor.target_id(),
-                req.generation,
-                req.max_width,
-                req.max_height
-            );
-            request.complete(STATUS_SUCCESS);
-        }
-        Err((handles, st)) => {
-            handles.into_unowned();
-            request.complete(st);
         }
     }
 }

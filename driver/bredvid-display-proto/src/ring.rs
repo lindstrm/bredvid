@@ -1,33 +1,6 @@
 //! The frame push: shared GPU textures plus a small header section, one event.
 //!
-//! A ring comes in two kinds, which the driver tells apart by the IOCTL that delivered it:
-//!
-//! **Fence ring** ([`RING_VERSION_FENCE`], [`crate::control::SetFenceRingRequest`], present
-//! when the driver reports [`crate::control::CAP_FENCE_RING`]). The host creates
-//! `slot_count` plain shared textures, a section of [`SECTION_BYTES`], an event and two shared
-//! fences, *written* and *released*. Who owns a slot's pixels is the slot's state word
-//! ([`SlotState`]), changed only by compare-and-swap. Per composed frame:
-//!
-//! 1. The driver picks a slot ([`Picker::claim_fenced`]): a [`SlotState::Free`] one whose
-//!    release value the released fence has reached, else the oldest [`SlotState::Published`]
-//!    one the host has not claimed. It moves it to [`SlotState::Writing`]; with no such slot
-//!    the frame is dropped and counted. It never waits on the host inside the swap-chain
-//!    window: the released fence is only read, never waited for.
-//! 2. It copies the surface into the texture, signals the written fence with the frame's
-//!    sequence, writes the slot's [`SlotMeta`], moves the slot to [`SlotState::Published`],
-//!    publishes a [`Token`] in [`W_LATEST`] and sets the event.
-//! 3. The host takes the newest publish only ([`Consumer::claim`]): it moves that slot from
-//!    `Published` to [`SlotState::Reading`], and its GPU reads wait for the written fence to
-//!    reach the sequence. After the last read it signals the released fence with a new value
-//!    and records it in the slot as it moves the slot back to `Free` ([`Consumer::release`]).
-//!
-//! A slot is written only in `Writing`, which the driver enters from `Free` once the host's
-//! reads are done on the GPU, or from `Published` before the host claimed it; it is read only
-//! in `Reading`, which the host enters from `Published` after the driver's copy was queued.
-//!
-//! **Keyed-mutex ring** ([`RING_VERSION`], [`crate::control::SetFrameRingRequest`]), what
-//! the default transport, also understood by drivers before the fence ring. The
-//! textures are `SHARED_NTHANDLE | SHARED_KEYEDMUTEX` and pixel ownership is the keyed
+//! The textures are `SHARED_NTHANDLE | SHARED_KEYEDMUTEX` and pixel ownership is the keyed
 //! mutex's alone:
 //!
 //! 1. The driver picks a texture whose keyed mutex it can take with [`KEY_DRIVER`] (never
@@ -38,12 +11,14 @@
 //! 3. The host reads the token, takes that slot's mutex with [`KEY_HOST`] (timeout 0), reads
 //!    the meta, reads the texture and releases with [`KEY_DRIVER`].
 //!
-//! Either way only the newest frame is ever consumed, so neither side builds a queue.
+//! Only the newest frame is ever consumed, so neither side builds a queue.
 //!
 //! The header is an array of `u64` words used atomically by both processes. The driver
-//! writes only driver words and the slot states, and never trusts a host-written one: the
-//! slot count, size and format it uses come from the IOCTL, which it validated, and a state
-//! word it does not expect only makes that slot busy.
+//! writes only driver words, and never trusts a host-written one: the slot count, size and
+//! format it uses come from the IOCTL, which it validated.
+//!
+//! (Rubylight also has a fence ring, whose slots per-slot state words and two shared fences
+//! own; only its `IOCTL_SET_FENCE_RING` could deliver one, so Bredvid's copy dropped it.)
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -99,25 +74,19 @@ pub const fn supported_format(format: u32) -> bool {
 /// Fewest and most textures in a ring.
 pub const MIN_SLOTS: usize = 2;
 pub const MAX_SLOTS: usize = 8;
-/// What the host allocates: one slot being read, one cached for cursor-only re-publishes,
-/// one newest, one being written, and two spares to absorb high-Hz GPU contention bursts.
-pub const DEFAULT_SLOTS: usize = 6;
 
-/// Keyed-mutex key under which the driver may write a texture (keyed-mutex ring only).
+/// Keyed-mutex key under which the driver may write a texture.
 pub const KEY_DRIVER: u64 = 0;
-/// Keyed-mutex key under which the host may read it (keyed-mutex ring only).
+/// Keyed-mutex key under which the host may read it.
 pub const KEY_HOST: u64 = 1;
 
 /// [`W_MAGIC`]: `"BVDDRING"`.
 pub const MAGIC: u64 = u64::from_le_bytes(*b"BVDDRING");
-/// [`W_LAYOUT`]'s low half for a keyed-mutex ring.
+/// [`W_LAYOUT`]'s low half: the keyed-mutex ring. (Rubylight's fence ring was version 2.)
 pub const RING_VERSION: u32 = 1;
-/// [`W_LAYOUT`]'s low half for a fence ring: the keyed-mutex layout plus a state word in
-/// every slot record.
-pub const RING_VERSION_FENCE: u32 = 2;
 
 // Header words. Host-written: MAGIC..GENERATION, HOST_CONSUMED and STREAM_RATE_MHZ. The rest is
-// the driver's, except a fence ring's slot states, which both sides change by compare-and-swap.
+// the driver's.
 pub const W_MAGIC: usize = 0;
 /// `version | slot_count << 32`.
 pub const W_LAYOUT: usize = 1;
@@ -159,8 +128,7 @@ const S_PRESENT_QPC: usize = 1;
 const S_ACQUIRE_QPC: usize = 2;
 const S_PUBLISH_QPC: usize = 3;
 const S_FRAME_NUMBER: usize = 4;
-/// A fence ring's [`SlotState`], packed; unused in a keyed-mutex ring.
-const S_STATE: usize = 5;
+// Word 5 was a fence ring's slot state; the record keeps its size.
 
 /// Words in a header.
 pub const HEADER_WORDS: usize = W_SLOTS + MAX_SLOTS * SLOT_WORDS;
@@ -185,10 +153,6 @@ pub const STATUS_OPEN_FAILED: u32 = 4;
 pub const STATUS_WRONG_ADAPTER: u32 = 5;
 /// The rendering device was lost; the driver reopens on the new one.
 pub const STATUS_DEVICE_LOST: u32 = 6;
-/// The fence ring exhausted its monotonic sequence; the host replaces it with fresh fences.
-pub const STATUS_RENEW_REQUIRED: u32 = 7;
-/// Leave headroom for a host to observe retirement before any 32-bit sequence could wrap.
-pub const FENCE_SEQUENCE_LIMIT: u32 = u32::MAX - 1024;
 
 /// One publish: which slot holds the newest frame of which ring.
 /// Packed `generation << 40 | seq << 8 | slot`, generation 24-bit.
@@ -219,96 +183,14 @@ impl Token {
     }
 }
 
-/// Who owns a slot's pixels: the state words and fences, or each texture's keyed mutex.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Fence,
-    /// The default transport, compatible with hosts and drivers before fence rings.
-    KeyedMutex,
-}
-
-impl Kind {
-    #[must_use]
-    pub const fn version(self) -> u32 {
-        match self {
-            Self::Fence => RING_VERSION_FENCE,
-            Self::KeyedMutex => RING_VERSION,
-        }
-    }
-
-    #[must_use]
-    pub const fn from_version(version: u32) -> Option<Self> {
-        match version {
-            RING_VERSION_FENCE => Some(Self::Fence),
-            RING_VERSION => Some(Self::KeyedMutex),
-            _ => None,
-        }
-    }
-}
-
 /// The shape of a ring, as the host lays it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
-    pub kind: Kind,
     pub slot_count: u32,
     pub width: u32,
     pub height: u32,
     pub format: u32,
     pub generation: u32,
-}
-
-/// A fence ring slot's state word. Packed `tag | value << 8`, so an all-zero header is a ring
-/// of never-written free slots. Every change is a compare-and-swap from the state the changer
-/// last read ([`Header::swap_state`]), and the sequence or release value in it makes each
-/// state distinct, so a stale swap fails instead of taking a slot that moved on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SlotState {
-    /// Nobody holds the pixels once the released fence reaches `release` (`0`: never read).
-    /// The driver may write it then.
-    Free { release: u64 },
-    /// The driver is copying frame `seq` into it.
-    Writing { seq: u32 },
-    /// It holds frame `seq`, which the host may claim; the written fence reaching `seq` means
-    /// the copy is done. The driver may still reclaim it until the host does.
-    Published { seq: u32 },
-    /// The host claimed frame `seq` and reads it until it frees the slot again.
-    Reading { seq: u32 },
-    /// A word neither side writes; the slot is never used.
-    Invalid(u64),
-}
-
-impl SlotState {
-    const TAG_FREE: u64 = 0;
-    const TAG_WRITING: u64 = 1;
-    const TAG_PUBLISHED: u64 = 2;
-    const TAG_READING: u64 = 3;
-    /// The largest release value a state word carries.
-    pub const MAX_RELEASE: u64 = u64::MAX >> 8;
-
-    #[must_use]
-    pub const fn pack(self) -> u64 {
-        match self {
-            Self::Free { release } => Self::TAG_FREE | (release & Self::MAX_RELEASE) << 8,
-            Self::Writing { seq } => Self::TAG_WRITING | (seq as u64) << 8,
-            Self::Published { seq } => Self::TAG_PUBLISHED | (seq as u64) << 8,
-            Self::Reading { seq } => Self::TAG_READING | (seq as u64) << 8,
-            Self::Invalid(word) => word,
-        }
-    }
-
-    #[must_use]
-    pub const fn unpack(word: u64) -> Self {
-        let value = word >> 8;
-        let seq = value as u32;
-        let fits = value <= u32::MAX as u64;
-        match word & 0xFF {
-            Self::TAG_FREE => Self::Free { release: value },
-            Self::TAG_WRITING if fits => Self::Writing { seq },
-            Self::TAG_PUBLISHED if fits => Self::Published { seq },
-            Self::TAG_READING if fits => Self::Reading { seq },
-            _ => Self::Invalid(word),
-        }
-    }
 }
 
 /// What the driver wrote about one slot, under that slot's keyed mutex.
@@ -377,7 +259,7 @@ impl<'a> Header<'a> {
         for word in &self.words[..HEADER_WORDS] {
             word.store(0, Ordering::Relaxed);
         }
-        self.put(W_LAYOUT, pair(layout.kind.version(), layout.slot_count));
+        self.put(W_LAYOUT, pair(RING_VERSION, layout.slot_count));
         self.put(W_SIZE, pair(layout.width, layout.height));
         self.put(W_FORMAT, u64::from(layout.format));
         self.put(W_GENERATION, u64::from(layout.generation));
@@ -391,10 +273,11 @@ impl<'a> Header<'a> {
             return None;
         }
         let (version, slot_count) = split(self.get(W_LAYOUT));
-        let kind = Kind::from_version(version)?;
+        if version != RING_VERSION {
+            return None;
+        }
         let (width, height) = split(self.get(W_SIZE));
         Some(Layout {
-            kind,
             slot_count,
             width,
             height,
@@ -440,8 +323,7 @@ impl<'a> Header<'a> {
         }
     }
 
-    /// Slot `slot`'s record. Read it only while holding the slot: its keyed mutex, or in a
-    /// fence ring [`SlotState::Reading`].
+    /// Slot `slot`'s record. Read it only while holding the slot's keyed mutex.
     #[must_use]
     pub fn slot(&self, slot: usize) -> SlotMeta {
         let base = W_SLOTS + slot.min(MAX_SLOTS - 1) * SLOT_WORDS;
@@ -474,26 +356,9 @@ impl<'a> Header<'a> {
         self.get(W_STREAM_RATE_MHZ) as u32
     }
 
-    // Both sides, fence ring.
-
-    /// Slot `slot`'s state word.
-    #[must_use]
-    pub fn slot_state(&self, slot: usize) -> SlotState {
-        SlotState::unpack(self.get(W_SLOTS + slot.min(MAX_SLOTS - 1) * SLOT_WORDS + S_STATE))
-    }
-
-    /// Move slot `slot` from `from` to `to` if it is still in `from`. The swap orders the
-    /// changer's earlier header writes (the meta) before the other side's later reads.
-    pub fn swap_state(&self, slot: usize, from: SlotState, to: SlotState) -> bool {
-        self.words[W_SLOTS + slot.min(MAX_SLOTS - 1) * SLOT_WORDS + S_STATE]
-            .compare_exchange(from.pack(), to.pack(), Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-    }
-
     // Driver side.
 
-    /// Write slot `slot`'s record; only while holding it (its keyed mutex, or
-    /// [`SlotState::Writing`]).
+    /// Write slot `slot`'s record; only while holding its keyed mutex.
     pub fn write_slot(&self, slot: usize, meta: SlotMeta) {
         let base = W_SLOTS + slot.min(MAX_SLOTS - 1) * SLOT_WORDS;
         self.put(base + S_PRESENT_QPC, meta.present_qpc);
@@ -598,89 +463,10 @@ impl Picker {
             .map(|&s| Claim::Reclaimed(s))
     }
 
-    /// Find a fence-ring slot for frame [`Self::next_seq`] and move it to
-    /// [`SlotState::Writing`]. `released` is the released fence's completed value. A free
-    /// slot whose last reads that value covers comes first, in the same order as
-    /// [`Self::claim`], then the oldest publish the host has not claimed. Never waits: a slot
-    /// the host still reads, on the CPU or the GPU, is skipped.
-    pub fn claim_fenced(&self, header: &Header<'_>, released: u64) -> Option<Claim> {
-        if self.needs_renewal() {
-            return None;
-        }
-        let (order, n) = self.order();
-        let writing = SlotState::Writing { seq: self.next_seq };
-        if let Some(&s) = order[..n].iter().find(|&&s| match header.slot_state(s) {
-            state @ SlotState::Free { release } => {
-                release <= released && header.swap_state(s, state, writing)
-            }
-            _ => false,
-        }) {
-            return Some(Claim::Free(s));
-        }
-        order[..n]
-            .iter()
-            .find(|&&s| {
-                let seq = self.published[s] as u32;
-                seq != 0 && header.swap_state(s, SlotState::Published { seq }, writing)
-            })
-            .map(|&s| Claim::Reclaimed(s))
-    }
-
-    /// Hand fence-ring slot `slot`, written with frame `seq`, to the host and record it.
-    /// `false` when the slot was not in `Writing { seq }` (a host that changed it), and the
-    /// frame is dropped.
-    pub fn publish_fenced(&mut self, header: &Header<'_>, slot: usize, seq: u32) -> bool {
-        if !header.swap_state(
-            slot,
-            SlotState::Writing { seq },
-            SlotState::Published { seq },
-        ) {
-            // Not ours after all: it holds no frame we know of.
-            self.skip(slot, seq);
-            return false;
-        }
-        self.published(slot, seq);
-        true
-    }
-
-    /// Give up fence-ring slot `slot`, taken for frame `seq`, without publishing: it goes back
-    /// to free with nothing to wait for (any read of it ended before it was taken) and holds no
-    /// frame.
-    pub fn abandon_fenced(&mut self, header: &Header<'_>, slot: usize, seq: u32) {
-        header.swap_state(
-            slot,
-            SlotState::Writing { seq },
-            SlotState::Free { release: 0 },
-        );
-        self.skip(slot, seq);
-    }
-
-    /// `slot` holds no frame, and `seq` is used up: the written fence may already carry it
-    /// for a copy that was given up, so a later frame reusing it would let the host read that
-    /// frame before its own copy finished.
-    fn skip(&mut self, slot: usize, seq: u32) {
-        self.forget(slot);
-        self.next_seq = seq.wrapping_add(1).max(1);
-    }
-
-    /// `slot` holds no frame any more, so it is neither reclaimed nor copied as the newest.
-    pub fn forget(&mut self, slot: usize) {
-        if slot < self.slots {
-            self.published[slot] = 0;
-        }
-    }
-
     /// The sequence the next publish carries; record it with [`Self::published`].
     #[must_use]
     pub fn next_seq(&self) -> u32 {
         self.next_seq
-    }
-
-    /// Never wrap a GPU fence to 1: an old completed value would release the new frame's
-    /// reader before its copy. Reserve the final value and rebuild the ring instead.
-    #[must_use]
-    pub fn needs_renewal(&self) -> bool {
-        self.next_seq >= FENCE_SEQUENCE_LIMIT
     }
 
     /// The slot holding the newest publish, if any; what a replacement ring is seeded from.
@@ -734,45 +520,6 @@ impl Consumer {
     #[must_use]
     pub fn fresh(&self, meta: &SlotMeta) -> bool {
         meta.seq > u64::from(self.consumed) && meta.seq <= u64::from(u32::MAX)
-    }
-
-    /// Claim a fence ring's newest publish: the slot [`W_LATEST`] names, while it still holds
-    /// a frame newer than the last consumed one. Returns the slot and that frame's sequence;
-    /// the slot is the host's until [`Self::release`]. `None` when there is nothing new, or
-    /// the driver reclaimed the slot first (its next publish sets the event again).
-    #[must_use]
-    pub fn claim(&self, header: &Header<'_>) -> Option<(usize, u32)> {
-        let slot = self.wanted(header.latest())?;
-        self.claim_slot(header, slot)
-    }
-
-    /// The second half of [`Self::claim`], for a slot [`Self::wanted`] named.
-    #[must_use]
-    pub fn claim_slot(&self, header: &Header<'_>, slot: usize) -> Option<(usize, u32)> {
-        match header.slot_state(slot) {
-            state @ SlotState::Published { seq }
-                if seq > self.consumed
-                    && header.swap_state(slot, state, SlotState::Reading { seq }) =>
-            {
-                Some((slot, seq))
-            }
-            _ => None,
-        }
-    }
-
-    /// Free a claimed fence-ring slot. The host signals the released fence with `release`
-    /// after its last read of the slot; release values increase with every call and are
-    /// signalled in that order on one queue, so the driver reusing the slot once the fence
-    /// reaches `release` never overwrites pixels still being read. `false` when the slot was
-    /// not `Reading { seq }`.
-    pub fn release(header: &Header<'_>, slot: usize, seq: u32, release: u64) -> bool {
-        header.swap_state(
-            slot,
-            SlotState::Reading { seq },
-            SlotState::Free {
-                release: release.min(SlotState::MAX_RELEASE),
-            },
-        )
     }
 
     pub fn consumed(&mut self, seq: u64) {

@@ -509,7 +509,7 @@ impl Retained {
     }
 
     /// Keep a driver-owned copy of a published `surface` without queueing an immediate retry,
-    /// so a ring clear or fence-ring replace on an idle desktop can still seed the next ring.
+    /// so a ring clear or replace on an idle desktop can still seed the next ring.
     fn keep_published(
         &mut self,
         device: &Direct3DDevice,
@@ -541,7 +541,7 @@ impl Retained {
         };
         // SAFETY: both live on this device with the same size, format and sample count. The
         // copy is queued before FinishedProcessingFrame; later retries/seeds read only our
-        // owned texture, never the IddCx surface or any cleared/fenced host texture.
+        // owned texture, never the IddCx surface or a cleared ring's texture.
         unsafe { device.device_context.CopyResource(texture, surface) };
         if pending {
             self.pending.set(frame);
@@ -608,7 +608,7 @@ impl Retained {
 
 impl RingState {
     /// Drain all GPU work submitted against the open ring, then release `OpenRing` and
-    /// `RingHandles` so no cross-process shared textures or fences stay in flight on drop.
+    /// `RingHandles` so no cross-process shared textures stay in flight on drop.
     fn close_open_ring(&mut self, device: &Direct3DDevice) {
         if self.open.is_some() {
             device.drain_gpu(&mut self.drain_query);
@@ -646,11 +646,9 @@ impl RingState {
             monitor.note_ring_settled(worker_id, Some(h.generation), seq);
             return true;
         }
-        // Never touch host textures on ring clear (`handles` is `None`) or for a fence ring
-        // (no keyed mutex to synchronize cross-process reads against host teardown).
+        // Never touch the old ring's textures on a ring clear (`handles` is `None`).
         if handles.is_some()
             && let (Some(open), Some(old)) = (&self.open, &self.handles)
-            && !open.is_fenced()
             && self.retained.pending.current().is_none()
         {
             self.retained.take_from(device, open, old);
@@ -768,7 +766,7 @@ impl RingState {
                 self.retained.last_published = Some(now);
                 if should_retain {
                     // Keep a driver-owned copy after the host-facing flush so a ring clear or
-                    // fence-ring replace can seed the next ring without reading host textures.
+                    // replace can seed the next ring without reading the shared textures.
                     self.retained
                         .keep_published(device, surface, &desc, frame, now);
                 }

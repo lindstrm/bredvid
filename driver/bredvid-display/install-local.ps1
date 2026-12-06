@@ -14,25 +14,18 @@
 #   5. removes the certificate of the previous local install.
 # Once the key is gone nobody, Bredvid included, can sign anything this PC trusts with it.
 #
-# A package whose catalog is already signed (a future signed release) is installed as it is: only its publisher
-# certificate goes into TrustedPublisher (so Windows does not ask), and a locally signed
-# install before it is cleaned up as above.
-#
 # On a PC whose policy refuses a driver signed here (Smart App Control, S mode, App Control),
-# it installs nothing, removes an earlier install and records why (Problem) for a future setup and the
-# host. A failed fresh install is rolled back and recorded the same way.
+# it installs nothing, removes an earlier install and says why. A failed fresh install is
+# rolled back.
 #
-# -Uninstall removes the device, the packages and the certificates this script added.
-# -InstallerBestEffort reports a failure as a DRIVER_WARNING line and exits 0, as the Sunshine
-# driver's install.ps1 does, for a future setup.
+# -Uninstall removes the device, the packages and the certificate this script added.
 param(
     # The folder with bredvid_display.inf/.dll/.cat: this script's own in the GitHub
     # Actions artifact, target\package in the source tree.
     [string] $Package = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bredvid_display.inf')) { $PSScriptRoot } else { Join-Path $PSScriptRoot 'target\package' }),
     # Creates the root device; the artifact carries it next to this script.
     [string] $NefConc = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'nefconc.exe')) { Join-Path $PSScriptRoot 'nefconc.exe' }),
-    [switch] $Uninstall,
-    [switch] $InstallerBestEffort
+    [switch] $Uninstall
 )
 $ErrorActionPreference = 'Stop'
 $hardwareId = 'Root\BredvidDisplay'
@@ -137,27 +130,15 @@ function Get-Refusal {
         return 'An App Control policy on this PC refuses a display driver signed on this PC, so Bredvid keeps using the Virtual Display Driver. Ask whoever manages this PC to allow Bredvid''s display driver, then run this script again.'
     }
 }
-# Remove the device, every package and the certificates a recorded install added.
+# Remove the device, every package and the certificate a recorded install added.
 function Remove-Install($recorded) {
     # 3010: removed, but a device in use (a display the host still drives) goes at the
     # next restart.
     Get-Device | ForEach-Object { Invoke-Restartable @('/remove-device', $_.InstanceId) }
     foreach ($inf in Get-Packages) { Invoke-Restartable @('/delete-driver', $inf, '/uninstall', '/force') }
     Remove-Trust $recorded.LocalSigner
-    if ($recorded.PublisherAdded) {
-        Get-Item "Cert:\LocalMachine\TrustedPublisher\$($recorded.PublisherAdded)" -ErrorAction SilentlyContinue | Remove-Item
-    }
     Remove-Item $state -ErrorAction SilentlyContinue
 }
-function Ensure-StateKey {
-    if (-not (Test-Path $state)) { New-Item $state -Force | Out-Null }
-}
-# Why there is no driver, for the console (the host reads it when the driver does not open).
-function Set-Problem([string] $text) {
-    Ensure-StateKey
-    Set-ItemProperty $state Problem $text
-}
-$script:unsupported = $null
 
 function Install-Package {
     $recorded = Get-ItemProperty $state -ErrorAction SilentlyContinue
@@ -168,45 +149,30 @@ function Install-Package {
     }
     $build = Get-WindowsBuild
     if ($null -ne $build -and $build -lt $minBuild) {
-        $script:unsupported = "Bredvid's display driver requires Windows 11 23H2 or later (IddCx 1.10, build $minBuild; this PC is on build $build)."
-        return
+        throw "Bredvid's display driver requires Windows 11 23H2 or later (IddCx 1.10, build $minBuild; this PC is on build $build)."
     }
 
     $catalog = Join-Path $Package 'bredvid_display.cat'
     $status = (Get-AuthenticodeSignature -LiteralPath $catalog).Status
-    if ($status -notin 'NotSigned', 'Valid') { throw "$catalog has a signature Windows rejects ($status)" }
-    $refusal = if ($status -eq 'NotSigned') { Get-Refusal }
+    if ($status -ne 'NotSigned') { throw "$catalog is already signed ($status); this script signs an unsigned package" }
+    $refusal = Get-Refusal
     if ($refusal) {
         # Before any certificate is made. An earlier install (Smart App Control can be on
         # since) leaves no device that cannot load behind.
         if ($recorded -or (Get-Device) -or (Get-Packages)) { Remove-Install $recorded }
-        Set-Problem $refusal
-        $script:unsupported = $refusal
-        return
+        throw $refusal
     }
     $work = Join-Path ([IO.Path]::GetTempPath()) "bredvid-display-$([guid]::NewGuid())"
     New-Item -ItemType Directory $work | Out-Null
     foreach ($extension in 'inf', 'dll', 'cat') { Copy-Item -LiteralPath (Join-Path $Package "bredvid_display.$extension") $work }
     $signer = $null
-    $publisherAdded = $recorded.PublisherAdded
-    $addedPublisherNow = $null
     $backup = Join-Path $work 'backup'
     $exportedBackup = $false
     # What a failed install takes back: the packages and the device it added.
     $before = @(Get-Packages)
     $hadDevice = [bool](Get-Device)
     try {
-        if ($status -eq 'Valid') {
-            # Signed for a release: trust that publisher for driver installs, nothing more.
-            $publisher = (Get-AuthenticodeSignature -LiteralPath (Join-Path $work 'bredvid_display.cat')).SignerCertificate
-            if (-not (Test-Path "Cert:\LocalMachine\TrustedPublisher\$($publisher.Thumbprint)")) {
-                Add-Trust $publisher 'TrustedPublisher'
-                $addedPublisherNow = $publisher.Thumbprint
-                $publisherAdded = $publisher.Thumbprint
-            }
-        } else {
-            $signer = Protect-Catalog (Join-Path $work 'bredvid_display.cat')
-        }
+        $signer = Protect-Catalog (Join-Path $work 'bredvid_display.cat')
         $inf = Join-Path $work 'bredvid_display.inf'
         # Track whether pnputil deferred installing `$ours` (3010) separately from deletions of
         # older packages so a 3010 on deleting an old package never skips verifying `$ours`.
@@ -260,29 +226,14 @@ function Install-Package {
                 }
             }
         } catch { Write-Host "rolling back the display driver install: $_" }
-        if ($addedPublisherNow) {
-            Get-Item "Cert:\LocalMachine\TrustedPublisher\$addedPublisherNow" -ErrorAction SilentlyContinue | Remove-Item
-        }
         if ($signer) { Remove-Trust $signer.Thumbprint }
-        if (-not $hadDevice -or -not (Get-Packages) -or -not (Get-CurrentPackage)) {
-            $reason = $failure.Exception
-            while ($reason.InnerException) { $reason = $reason.InnerException }
-            Set-Problem "Bredvid's display driver could not be installed ($($reason.Message -replace '\s+', ' ')). Run install-local.ps1 again from an elevated PowerShell; its output has the details."
-        }
         throw $failure
     } finally {
         Remove-Item -Recurse -Force $work
     }
-    Ensure-StateKey
-    # A future setup can tell an installed driver by this key.
-    Set-ItemProperty $state Installed ((Get-Date).ToUniversalTime().ToString('o'))
-    Remove-ItemProperty $state Problem -ErrorAction SilentlyContinue
-    if ($signer) {
-        Set-ItemProperty $state LocalSigner $signer.Thumbprint
-    } else {
-        Remove-ItemProperty $state LocalSigner -ErrorAction SilentlyContinue
-    }
-    if ($publisherAdded) { Set-ItemProperty $state PublisherAdded $publisherAdded }
+    # What -Uninstall and the next install clean up.
+    if (-not (Test-Path $state)) { New-Item $state -Force | Out-Null }
+    Set-ItemProperty $state LocalSigner $signer.Thumbprint
     # Older packages were signed by the previous local signer: delete them before its trust goes.
     foreach ($other in @(Get-Packages | Where-Object { $_ -ne $ours })) { pnputil /delete-driver $other | Out-Null }
     if ($previous -and $previous -ne $signer.Thumbprint) { Remove-Trust $previous }
@@ -290,17 +241,7 @@ function Install-Package {
 
 try {
     Install-Package
-    if ($script:unsupported) {
-        if (-not $InstallerBestEffort) { throw $script:unsupported }
-        Write-Warning "[BredvidDisplay] DRIVER_UNSUPPORTED: $script:unsupported"
-    }
-} catch {
-    if (-not $InstallerBestEffort) { throw }
-    Write-Warning '[BredvidDisplay] DRIVER_WARNING: Bredvid display driver setup did not complete.'
-    # One line: a setup can quote the reason from it. The innermost message names the failed step.
-    $reason = $_.Exception
-    while ($reason.InnerException) { $reason = $reason.InnerException }
-    Write-Warning "[BredvidDisplay] Installer best-effort driver action failed: $($reason.Message -replace '\s+', ' ')"
+} finally {
+    # Also after a failure: what pnputil did may still need the restart.
+    if ($script:restart) { Write-Output 'RESTART_REQUIRED' }
 }
-# Also after a failure: what pnputil did may still need the restart.
-if ($script:restart) { Write-Output 'RESTART_REQUIRED' }

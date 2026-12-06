@@ -292,8 +292,8 @@ unsafe fn path_slice<'a, P>(ptr: *const P, count: u32) -> &'a [P] {
     unsafe { core::slice::from_raw_parts(ptr, count as usize) }
 }
 
-/// Mode commits reset each path to software cursor by default; notify any attached hardware
-/// cursor worker so active paths re-arm asynchronously without re-entering IddCx here.
+/// The OS committed the paths' modes; nothing to do but log them (the swap-chain callbacks
+/// follow for an active path).
 pub unsafe extern "C" fn adapter_commit_modes(
     _adapter: iddcx::IDDCX_ADAPTER,
     p_in: *const iddcx::IDARG_IN_COMMITMODES,
@@ -310,9 +310,6 @@ pub unsafe extern "C" fn adapter_commit_modes(
             "[bvdd] commit_modes: path[{i}] active={active} changed={}",
             path.Flags & 0x1 != 0
         );
-        if let Some(m) = crate::registry::find(|m| m.object() == Some(path.MonitorObject)) {
-            m.on_path_committed(active);
-        }
     }
     STATUS_SUCCESS
 }
@@ -334,9 +331,6 @@ pub unsafe extern "C" fn adapter_commit_modes2(
             "[bvdd] commit_modes2: path[{i}] active={active} changed={}",
             path.Flags & 0x1 != 0
         );
-        if let Some(m) = crate::registry::find(|m| m.object() == Some(path.MonitorObject)) {
-            m.on_path_committed(active);
-        }
     }
     STATUS_SUCCESS
 }
@@ -410,10 +404,7 @@ pub unsafe extern "C" fn assign_swap_chain(
             entry.as_ref().map(Arc::downgrade).unwrap_or_default(),
         );
         match &entry {
-            Some(m) => {
-                drop(m.set_swap(processor));
-                m.on_swap_chain_assigned();
-            }
+            Some(m) => drop(m.set_swap(processor)),
             None => drop(processor),
         }
     } else {
@@ -429,9 +420,6 @@ pub unsafe extern "C" fn assign_swap_chain(
 /// The monitor went inactive: drop its worker (joins it; the worker deletes the swap chain).
 pub unsafe extern "C" fn unassign_swap_chain(monitor: iddcx::IDDCX_MONITOR) -> NTSTATUS {
     let entry = crate::registry::find(|m| m.object() == Some(monitor));
-    if let Some(m) = &entry {
-        m.on_swap_chain_unassigned();
-    }
     let had = entry.and_then(|m| m.take_swap());
     let live = had.is_some();
     let started = std::time::Instant::now();

@@ -126,7 +126,7 @@ fn replies_round_trip() {
         watchdog_timeout_ms: 10_000,
         max_monitors: 16,
         max_ring_slots: ring::MAX_SLOTS as u32,
-        caps: CAP_FRAME_RING | CAP_HDR | CAP_UPDATE_MODES,
+        caps: CAP_HDR | CAP_UPDATE_MODES | CAP_NAMED_RING,
         driver_version: 0x0001_0000,
     };
     let bytes = info.encode();
@@ -260,19 +260,8 @@ fn ring_request() -> SetFrameRingRequest {
 }
 
 #[test]
-fn frame_ring_request_round_trips_at_fixed_offsets() {
-    let request = ring_request();
-    let bytes = request.encode();
-    assert_eq!(bytes.len(), 128);
-    assert_eq!(bytes[8..12], 2u32.to_le_bytes());
-    assert_eq!(bytes[24..28], 87u32.to_le_bytes());
-    assert_eq!(bytes[40..48], 0x200u64.to_le_bytes());
-    assert_eq!(bytes[48..56], 0x204u64.to_le_bytes());
-    assert_eq!(bytes[56..64], 0x104u64.to_le_bytes());
-    assert_eq!(bytes[72..80], 0x10Cu64.to_le_bytes());
-    assert_eq!(bytes[80..128], [0; 48]);
-    assert_eq!(SetFrameRingRequest::decode(&bytes), Ok(request));
-    let handles: Vec<u64> = request.handles().collect();
+fn frame_ring_request_lists_its_handles() {
+    let handles: Vec<u64> = ring_request().handles().collect();
     assert_eq!(handles, [0x200, 0x204, 0x104, 0x108, 0x10C]);
 }
 
@@ -326,11 +315,7 @@ fn frame_ring_request_refuses_inconsistent_rings() {
         (extra, "textures"),
     ];
     for (bad, field) in cases {
-        assert_eq!(
-            SetFrameRingRequest::decode(&bad.encode()),
-            Err(WireError::Invalid(field)),
-            "{field}"
-        );
+        assert_eq!(bad.validate(), Err(WireError::Invalid(field)), "{field}");
     }
     // FP16 is the HDR desktop's format.
     assert!(
@@ -344,184 +329,8 @@ fn frame_ring_request_refuses_inconsistent_rings() {
 }
 
 #[test]
-fn fence_ring_request_extends_the_ring_request() {
-    let request = SetFenceRingRequest {
-        ring: ring_request(),
-        written_fence: 0x300,
-        released_fence: 0x304,
-    };
-    let bytes = request.encode();
-    assert_eq!(bytes.len(), 152);
-    assert_eq!(bytes[..128], ring_request().encode());
-    assert_eq!(bytes[128..136], 0x300u64.to_le_bytes());
-    assert_eq!(bytes[136..144], 0x304u64.to_le_bytes());
-    assert_eq!(bytes[144..152], [0; 8]);
-    assert_eq!(SetFenceRingRequest::decode(&bytes), Ok(request));
-    let handles: Vec<u64> = request.handles().collect();
-    assert_eq!(handles, [0x200, 0x204, 0x104, 0x108, 0x10C, 0x300, 0x304]);
-    // A keyed-mutex request is not a fence ring request, nor the other way round: an
-    // older driver refuses the fence ring by its size, never misreads it.
-    assert!(SetFenceRingRequest::decode(&ring_request().encode()).is_err());
-    assert!(SetFrameRingRequest::decode(&bytes).is_err());
-    let mut reserved = bytes;
-    reserved[150] = 1;
-    assert_eq!(
-        SetFenceRingRequest::decode(&reserved),
-        Err(WireError::Invalid("reserved"))
-    );
-    for (written_fence, released_fence) in [(0, 0x304), (0x300, 0), (0x300, 0x300)] {
-        let bad = SetFenceRingRequest {
-            written_fence,
-            released_fence,
-            ..request
-        };
-        assert_eq!(
-            SetFenceRingRequest::decode(&bad.encode()),
-            Err(WireError::Invalid("fences"))
-        );
-    }
-    let mut ring = ring_request();
-    let duplicate = SetFenceRingRequest {
-        written_fence: ring.header_section,
-        released_fence: 0x304,
-        ring,
-    };
-    assert_eq!(
-        duplicate.validate(),
-        Err(WireError::Invalid("duplicate handles"))
-    );
-    ring.slot_count = 1;
-    assert_eq!(
-        SetFenceRingRequest::decode(&SetFenceRingRequest { ring, ..request }.encode()),
-        Err(WireError::Invalid("slot count")),
-        "the ring part is validated too"
-    );
-}
-
-#[test]
-fn hardware_cursor_requests_round_trip_and_validate() {
-    let request = SetHardwareCursorRequest {
-        session_id: 0x6000_0000_0000_0099,
-        generation: 5,
-        max_width: crate::cursor::MAX_DIM,
-        max_height: crate::cursor::MAX_DIM,
-        section_bytes: crate::cursor::SECTION_BYTES as u32,
-        section: 0x400,
-        event: 0x404,
-    };
-    let bytes = request.encode();
-    assert_eq!(bytes.len(), SetHardwareCursorRequest::SIZE);
-    assert_eq!(SetHardwareCursorRequest::decode(&bytes), Ok(request));
-    let handles: Vec<u64> = request.handles().collect();
-    assert_eq!(handles, [0x400, 0x404]);
-
-    let mut reserved = bytes;
-    reserved[47] = 1;
-    assert_eq!(
-        SetHardwareCursorRequest::decode(&reserved),
-        Err(WireError::Invalid("reserved"))
-    );
-    for (bad, field) in [
-        (
-            SetHardwareCursorRequest {
-                session_id: 0,
-                ..request
-            },
-            "session id",
-        ),
-        (
-            SetHardwareCursorRequest {
-                generation: 0,
-                ..request
-            },
-            "generation",
-        ),
-        (
-            SetHardwareCursorRequest {
-                max_width: 0,
-                ..request
-            },
-            "cursor size",
-        ),
-        (
-            SetHardwareCursorRequest {
-                max_height: crate::cursor::MAX_DIM + 1,
-                ..request
-            },
-            "cursor size",
-        ),
-        (
-            SetHardwareCursorRequest {
-                section_bytes: (crate::cursor::SECTION_BYTES - 1) as u32,
-                ..request
-            },
-            "section size",
-        ),
-        (
-            SetHardwareCursorRequest {
-                section: 0,
-                ..request
-            },
-            "handle",
-        ),
-        (
-            SetHardwareCursorRequest {
-                event: request.section,
-                ..request
-            },
-            "duplicate handles",
-        ),
-    ] {
-        assert_eq!(
-            SetHardwareCursorRequest::decode(&bad.encode()),
-            Err(WireError::Invalid(field)),
-            "{field}"
-        );
-    }
-
-    let clear_any = ClearHardwareCursorRequest {
-        session_id: 0x6000_0000_0000_0099,
-        generation: 0,
-    };
-    assert_eq!(
-        ClearHardwareCursorRequest::decode(&clear_any.encode()),
-        Ok(clear_any)
-    );
-    let clear_scoped = ClearHardwareCursorRequest {
-        session_id: 0x6000_0000_0000_0099,
-        generation: 5,
-    };
-    assert_eq!(
-        ClearHardwareCursorRequest::decode(&clear_scoped.encode()),
-        Ok(clear_scoped)
-    );
-    let bad_clear = ClearHardwareCursorRequest {
-        session_id: 0,
-        generation: 1,
-    };
-    assert_eq!(
-        ClearHardwareCursorRequest::decode(&bad_clear.encode()),
-        Err(WireError::Invalid("session id"))
-    );
-    let mut bad_reserved = clear_scoped.encode();
-    bad_reserved[15] = 1;
-    assert_eq!(
-        ClearHardwareCursorRequest::decode(&bad_reserved),
-        Err(WireError::Invalid("reserved"))
-    );
-}
-
-#[test]
 fn capabilities_are_distinct_bits() {
-    let caps = [
-        CAP_FRAME_RING,
-        CAP_HDR,
-        CAP_UPDATE_MODES,
-        CAP_SCOPED_CLEAR,
-        CAP_FENCE_RING,
-        CAP_HARDWARE_CURSOR,
-        CAP_NAMED_RING,
-    ];
+    let caps = [CAP_HDR, CAP_UPDATE_MODES, CAP_SCOPED_CLEAR, CAP_NAMED_RING];
     for (i, a) in caps.iter().enumerate() {
         assert_eq!(a.count_ones(), 1);
         for b in &caps[i + 1..] {
@@ -584,7 +393,7 @@ fn named_ring_becomes_a_valid_keyed_mutex_ring() {
     let ring = r.frame_ring_request(0x40, 0x44, &[0x50, 0x54, 0x58, 0x5c, 0x60]);
     assert_eq!(ring.header_bytes as usize, ring::SECTION_BYTES);
     assert_eq!(ring.textures[..5], [0x50, 0x54, 0x58, 0x5c, 0]);
-    assert_eq!(SetFrameRingRequest::decode(&ring.encode()), Ok(ring));
+    assert_eq!(ring.validate(), Ok(()));
     assert_eq!(
         (ring.width, ring.height, ring.generation),
         (r.width, r.height, r.generation)

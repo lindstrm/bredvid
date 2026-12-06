@@ -9,7 +9,11 @@ name: driver
 
 on:
   push:
-    branches: [display-driver]
+    branches: [main]
+    paths:
+      - "driver/**"
+      - ".github/workflows/driver.yml"
+  pull_request:
     paths:
       - "driver/**"
       - ".github/workflows/driver.yml"
