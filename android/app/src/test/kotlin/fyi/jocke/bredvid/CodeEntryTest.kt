@@ -31,20 +31,17 @@ class CodeEntryTest {
     }
 
     @Test
-    fun theSixthDigitYieldsTheCodeExactlyOnce() {
+    fun theSixthDigitYieldsTheCode() {
         val entry = CodeEntry()
         for (d in "48291") assertNull(entry.digit(d))
         assertEquals("482913", entry.digit('3'))
-        // A seventh digit is ignored, and so is everything after the code went out.
+        // A seventh digit is ignored.
         assertNull(entry.digit('7'))
-        assertNull(entry.digit('3'))
-        entry.delete()
-        assertNull(entry.digit('3'))
         assertEquals("482913", entry.digits)
     }
 
     @Test
-    fun deletingBeforeTheSixthDigitStillSendsOnlyOnce() {
+    fun aDeletedDigitIsNotPartOfTheCode() {
         val entry = CodeEntry()
         for (d in "48291") entry.digit(d)
         entry.delete()

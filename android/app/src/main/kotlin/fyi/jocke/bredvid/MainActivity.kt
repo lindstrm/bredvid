@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
-import android.content.res.Resources
 import android.graphics.text.LineBreaker
 import android.os.Build
 import android.os.Bundle
@@ -37,8 +36,8 @@ import kotlin.math.roundToInt
 
 /**
  * The whole app. Which view is up follows from the state below ([target],
- * [picture], [pairing], [notice], [found]); [show] asks [Screens.look] what
- * that state looks like and draws it. Every view before the picture sits in
+ * [picture], [pairing], [notice], [found]); [show] asks [Screens.pick] which
+ * view that is and draws it. Every view before the picture sits in
  * the outline, over the video; once the picture is up only the video is left.
  */
 class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
@@ -110,8 +109,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     private var rowsShown: List<Row>? = null
     /** The last "showing ..." line written to the log. */
     private var showing = ""
-    /** Redraws when a dropped stream's reconnect window ends. */
-    private val redraw = Runnable { if (!isDestroyed) show() }
 
     private val prefs by lazy { getPreferences(MODE_PRIVATE) }
     /** Random per-install ID sent in every HELLO; PCs keep their pairing under it. */
@@ -134,6 +131,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         data class Pc(val pc: FoundPc, val paired: Boolean) : Row()
         data class Fact(val key: String, val value: String) : Row()
     }
+
+    /** What one view is made of. */
+    private class Parts(
+        val sentence: String,
+        val outline: Int = R.drawable.outline_dashed,
+        /** The square before the sentence (a drawable), 0 for none. */
+        val dot: Int = 0,
+        val line: String? = null,
+        /** The right-hand column; null for the code's keys. */
+        val rows: List<Row>?,
+        /** The rows are the PCs (or the hints when there are none), with the address field under them. */
+        val list: Boolean = false,
+        val cancel: Boolean = false,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -165,7 +176,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         addr = findViewById(R.id.addr)
         hostField = findViewById(R.id.host)
         pad = findViewById(R.id.pad)
-        logLook()
         buildCodeViews()
 
         // A tap beside a button ends here, not on the video underneath (which toggles the overlay).
@@ -213,11 +223,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         resumed = false
         stopScanning()
         dot.clearAnimation()
-    }
-
-    override fun onDestroy() {
-        root.removeCallbacks(redraw)
-        super.onDestroy()
     }
 
     /** Looks for PCs every couple of seconds while a list view is showing. */
@@ -540,9 +545,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
                 // Set before the scanner starts, which reads it on its own thread.
                 autoConnectUntil = now + AUTO_CONNECT_WINDOW_MS
                 // The list from before the stream is old news; "looking again" starts empty.
+                // Each scan redraws, so the list is back within a scan of the window ending.
                 found = emptyList()
-                root.removeCallbacks(redraw)
-                root.postDelayed(redraw, AUTO_CONNECT_WINDOW_MS + 50)
                 disconnect(text, notice = Notice.Dropped(text, autoConnectUntil))
             } else {
                 disconnect(text, notice = Notice.Failed(text))
@@ -573,127 +577,162 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     /** Draws what the state says: the picture with nothing over it, or one of the views in the outline. */
     private fun show() {
         val request = pairing
-        val look = Screens.look(
+        val which = Screens.pick(
             Situation(
                 connecting = target != null,
                 picture = picture,
                 pairing = request != null,
-                pairReason = request?.reason,
                 notice = notice,
                 pcs = found.size,
                 now = SystemClock.elapsedRealtime(),
             ),
         )
-        logShowing(look)
-        if (look.screen == Screen.STREAMING) {
-            blink(false)
-            cover.visibility = View.GONE
-            return
+        logShowing(which)
+        val error = Screens.asSentence(
+            when (val n = notice) {
+                is Notice.Dropped -> n.error
+                is Notice.Failed -> n.error
+                else -> ""
+            },
+        )
+        val parts = when (which) {
+            Screen.STREAMING -> {
+                blink(false)
+                cover.visibility = View.GONE
+                return
+            }
+            Screen.SEARCHING -> Parts(
+                getString(R.string.say_looking),
+                dot = R.drawable.dot_wait,
+                line = getString(R.string.line_looking),
+                rows = listRows(),
+                list = true,
+            )
+            Screen.FOUND -> Parts(
+                if (found.size == 1) getString(R.string.say_one_pc) else getString(R.string.say_pcs, found.size.toString()),
+                dot = R.drawable.dot_wait,
+                line = getString(R.string.line_pick, kind()),
+                rows = listRows(),
+                list = true,
+            )
+            Screen.CONNECTING -> Parts(
+                getString(R.string.say_connecting, Screens.unbroken(peerName())),
+                outline = R.drawable.outline_solid,
+                dot = R.drawable.dot_wait,
+                rows = connectingFacts(),
+                cancel = true,
+            )
+            Screen.PAIR -> {
+                val why = Screens.pairWhy(request?.reason)?.let {
+                    getString(
+                        when (it) {
+                            PairWhy.WRONG_CODE -> R.string.pair_wrong_code
+                            PairWhy.EXPIRED -> R.string.pair_expired
+                            PairWhy.BUSY -> R.string.pair_busy
+                            PairWhy.LOCKED -> R.string.pair_locked
+                        },
+                    )
+                }
+                Parts(
+                    getString(R.string.say_code, Screens.unbroken(request?.hostName ?: peerName())),
+                    // Amber whenever the PC gave a reason the app has words for.
+                    outline = if (why != null) R.drawable.outline_warn else R.drawable.outline_dashed,
+                    line = why,
+                    rows = null,
+                    cancel = true,
+                )
+            }
+            Screen.DROPPED -> Parts(
+                error,
+                outline = R.drawable.outline_warn,
+                dot = R.drawable.dot_warn,
+                line = getString(R.string.line_looking_again, peerName()),
+                rows = droppedFacts(),
+            )
+            Screen.DROPPED_LIST -> Parts(
+                error,
+                outline = R.drawable.outline_warn,
+                dot = R.drawable.dot_warn,
+                rows = listRows(),
+                list = true,
+            )
+            Screen.CLOSED -> Parts(
+                getString(R.string.closed_by_pc),
+                dot = R.drawable.dot_wait,
+                line = getString(R.string.line_closed, peerName(), kind()),
+                rows = listRows(),
+                list = true,
+            )
+            Screen.ERROR -> Parts(error, outline = R.drawable.outline_warn, rows = listRows(), list = true)
         }
         hud.visibility = View.GONE
         cover.visibility = View.VISIBLE
-        screen.setBackgroundResource(
-            when (look.outline) {
-                Outline.SOLID -> R.drawable.outline_solid
-                Outline.WARN -> R.drawable.outline_warn
-                else -> R.drawable.outline_dashed
-            },
-        )
+        screen.setBackgroundResource(parts.outline)
 
-        val text = when (look.sentence) {
-            Sentence.LOOKING -> getString(R.string.say_looking)
-            Sentence.ONE_PC -> getString(R.string.say_one_pc)
-            Sentence.PCS -> getString(R.string.say_pcs, found.size.toString())
-            Sentence.CONNECTING -> getString(R.string.say_connecting, Screens.unbroken(peerName()))
-            Sentence.CODE -> getString(R.string.say_code, Screens.unbroken(request?.hostName ?: peerName()))
-            Sentence.CLOSED -> getString(R.string.closed_by_pc)
-            Sentence.TEXT -> Screens.asSentence(
-                when (val n = notice) {
-                    is Notice.Dropped -> n.error
-                    is Notice.Failed -> n.error
-                    else -> ""
-                },
-            )
-            Sentence.NONE -> ""
-        }
         // An error can be two sentences long: it gets the smaller size, never fewer words.
-        val long = look.sentence == Sentence.TEXT && Screens.isLong(text)
+        val long = parts.sentence == error && Screens.isLong(error)
         sentence.setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(if (long) R.dimen.h1_long else R.dimen.h1))
         sentence.lineHeight = resources.getDimensionPixelSize(if (long) R.dimen.h1_long_line else R.dimen.h1_line)
         sentence.breakStrategy = if (long) LineBreaker.BREAK_STRATEGY_HIGH_QUALITY else LineBreaker.BREAK_STRATEGY_BALANCED
-        if (sentence.text.toString() != text) sentence.text = text
+        if (sentence.text.toString() != parts.sentence) sentence.text = parts.sentence
         trimSentence()
-        placeDot(look.dot)
-        blink(look.dot == Dot.BUSY)
+        placeDot(parts.dot)
+        blink(which == Screen.CONNECTING)
 
-        val lineText = when (look.line) {
-            Line.NONE -> null
-            Line.CONNECTS_BY_ITSELF -> getString(R.string.line_looking)
-            Line.PICK -> getString(R.string.line_pick, kind())
-            Line.LOOKING_AGAIN -> getString(R.string.line_looking_again, peerName())
-            Line.ENDED_ON_PC -> getString(R.string.line_closed, peerName(), kind())
-            Line.REASON -> Screens.pairWhy(request?.reason)?.let {
-                getString(
-                    when (it) {
-                        PairWhy.WRONG_CODE -> R.string.pair_wrong_code
-                        PairWhy.EXPIRED -> R.string.pair_expired
-                        PairWhy.BUSY -> R.string.pair_busy
-                        PairWhy.LOCKED -> R.string.pair_locked
-                    },
-                )
-            }
-        }
-        line.visibility = if (lineText != null) View.VISIBLE else View.GONE
-        line.text = lineText ?: ""
-        line.setTextColor(getColor(if (look.line == Line.REASON) R.color.warn else R.color.muted))
-        cancel.visibility = if (look.cancel) View.VISIBLE else View.GONE
+        line.visibility = if (parts.line != null) View.VISIBLE else View.GONE
+        line.text = parts.line ?: ""
+        line.setTextColor(getColor(if (which == Screen.PAIR) R.color.warn else R.color.muted))
+        cancel.visibility = if (parts.cancel) View.VISIBLE else View.GONE
 
-        val keys = look.side == Side.KEYS
-        codeRow.visibility = if (keys) View.VISIBLE else View.GONE
-        pad.visibility = if (keys) View.VISIBLE else View.GONE
-        side.visibility = if (keys) View.GONE else View.VISIBLE
-        if (keys) {
+        val model = parts.rows
+        codeRow.visibility = if (model == null) View.VISIBLE else View.GONE
+        pad.visibility = if (model == null) View.VISIBLE else View.GONE
+        side.visibility = if (model == null) View.GONE else View.VISIBLE
+        if (model == null) {
             request?.let { showCode(it.entry) }
         } else {
-            rowsLabel.visibility = if (look.side == Side.PCS) View.VISIBLE else View.GONE
-            showRows(rowsFor(look.side))
+            rowsLabel.visibility = if (parts.list && found.isNotEmpty()) View.VISIBLE else View.GONE
+            showRows(model)
         }
-        val typing = look.side == Side.PCS || look.side == Side.HINTS
-        addr.visibility = if (typing) View.VISIBLE else View.GONE
+        addr.visibility = if (parts.list) View.VISIBLE else View.GONE
         // The system keyboard belongs to the address field only: never on the code view.
-        if (!typing) hideKeyboard()
+        if (!parts.list) hideKeyboard()
     }
 
-    private fun rowsFor(side: Side): List<Row> = when (side) {
-        Side.PCS -> found.map { Row.Pc(it, it.id.isNotEmpty() && prefs.contains(secretKey(it.id))) }
-        Side.HINTS -> listOf(
-            Row.Fact(getString(R.string.hint_cable), getString(R.string.hint_cable_do)),
-            Row.Fact(getString(R.string.hint_wifi), getString(R.string.hint_wifi_do)),
-        )
-        Side.CONNECTING_FACTS -> {
-            val me = self()
-            val p = peer
-            val address = if (p != null) Screens.address(p.host, p.port) else ""
-            val name = p?.name
+    /** The PCs that answered, or how to get one to answer. */
+    private fun listRows(): List<Row> =
+        if (found.isEmpty()) {
             listOf(
-                Row.Fact(
-                    getString(R.string.fact_pc),
-                    if (name != null && name != address) getString(R.string.joined, name, address) else address,
-                ),
-                Row.Fact(getString(R.string.fact_link), linkText(long = true)),
-                Row.Fact(
-                    getString(R.string.fact_asking),
-                    getString(R.string.asking_for, sizeText(me.width, me.height), me.fps.toString()),
-                ),
+                Row.Fact(getString(R.string.hint_cable), getString(R.string.hint_cable_do)),
+                Row.Fact(getString(R.string.hint_wifi), getString(R.string.hint_wifi_do)),
             )
+        } else {
+            found.map { Row.Pc(it, it.id.isNotEmpty() && prefs.contains(secretKey(it.id))) }
         }
-        Side.DROPPED_FACTS -> listOf(
-            Row.Fact(getString(R.string.fact_pc), peerName()),
-            Row.Fact(getString(R.string.fact_was_on), linkText(long = true)),
-            Row.Fact(getString(R.string.fact_trying), getString(R.string.trying, (AUTO_CONNECT_WINDOW_MS / 1000).toString())),
+
+    private fun connectingFacts(): List<Row> {
+        val me = self()
+        val p = peer
+        val address = if (p != null) Screens.address(p.host, p.port) else ""
+        val name = p?.name
+        return listOf(
+            Row.Fact(
+                getString(R.string.fact_pc),
+                if (name != null && name != address) getString(R.string.joined, name, address) else address,
+            ),
+            Row.Fact(getString(R.string.fact_link), linkText(long = true)),
+            Row.Fact(
+                getString(R.string.fact_asking),
+                getString(R.string.asking_for, sizeText(me.width, me.height), me.fps.toString()),
+            ),
         )
-        Side.KEYS, Side.NONE -> emptyList()
     }
+
+    private fun droppedFacts(): List<Row> = listOf(
+        Row.Fact(getString(R.string.fact_pc), peerName()),
+        Row.Fact(getString(R.string.fact_was_on), linkText(long = true)),
+        Row.Fact(getString(R.string.fact_trying), getString(R.string.trying, (AUTO_CONNECT_WINDOW_MS / 1000).toString())),
+    )
 
     private fun showRows(model: List<Row>) {
         if (model == rowsShown) return
@@ -794,8 +833,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     }
 
     /** The square before the sentence: 0.3 em, sitting 0.14 em above the first line's baseline, as on the mock. */
-    private fun placeDot(kind: Dot) {
-        if (kind == Dot.NONE) {
+    private fun placeDot(drawable: Int) {
+        if (drawable == 0) {
             dot.visibility = View.GONE
             return
         }
@@ -805,7 +844,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
             topMargin = (-sentence.paint.fontMetrics.ascent - 0.44f * em).roundToInt().coerceAtLeast(0)
             marginEnd = (0.38f * em).roundToInt()
         }
-        dot.setBackgroundResource(if (kind == Dot.WARN) R.drawable.dot_warn else R.drawable.dot_wait)
+        dot.setBackgroundResource(drawable)
         dot.visibility = View.VISIBLE
     }
 
@@ -868,53 +907,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     private fun sizeText(width: Int, height: Int): String = getString(R.string.size, width.toString(), height.toString())
 
     private fun kind(): String = getString(
-        if (Screens.isPhone(resources.configuration.smallestScreenWidthDp)) R.string.kind_phone else R.string.kind_tablet,
+        if (resources.getBoolean(R.bool.tall_sizes)) R.string.kind_tablet else R.string.kind_phone,
     )
 
     // ---- the log ----
 
     /** One line per view change: "showing <view>: <why>". */
-    private fun logShowing(look: Look) {
-        val why = when (look.screen) {
+    private fun logShowing(which: Screen) {
+        val why = when (which) {
             Screen.SEARCHING -> null
             Screen.FOUND -> "${found.size} PC(s)"
             Screen.CONNECTING -> peer?.let { (it.name?.plus(" at ") ?: "") + "${it.host}:${it.port}" }
             Screen.STREAMING -> streamSize?.let { "${it.first}x${it.second}" }
             Screen.PAIR -> pairing?.reason
-            Screen.DROPPED -> (notice as? Notice.Dropped)?.let {
-                it.error + if (look.line == Line.LOOKING_AGAIN) "" else " (no longer looking for it, ${found.size} PC(s))"
-            }
+            Screen.DROPPED -> (notice as? Notice.Dropped)?.error
+            Screen.DROPPED_LIST -> (notice as? Notice.Dropped)?.let { "${it.error} (${found.size} PC(s))" }
             Screen.CLOSED -> (notice as? Notice.Closed)?.reason
             Screen.ERROR -> (notice as? Notice.Failed)?.error
         }
-        val text = "showing ${look.screen.label}" + if (why != null) ": $why" else ""
+        val text = "showing ${which.name.lowercase()}" + if (why != null) ": $why" else ""
         if (text == showing) return
         showing = text
         Log.i(TAG, text)
-    }
-
-    /** Says once whether the font and its axes took, and which of the two size sets is in use. */
-    private fun logLook() {
-        val font = try {
-            resources.getFont(R.font.mona_sans)
-        } catch (e: Resources.NotFoundException) {
-            Log.w(TAG, "font: Mona Sans did not load; text is in the platform's sans", e)
-            null
-        }
-        if (font != null) {
-            val axes = sentence.fontVariationSettings
-            if (axes != null) {
-                Log.i(TAG, "font: Mona Sans loaded, the sentence is set with $axes")
-            } else {
-                Log.w(TAG, "font: Mona Sans loaded, but its width and weight were not applied to the sentence")
-            }
-        }
-        val config = resources.configuration
-        Log.i(
-            TAG,
-            "screen: ${config.screenWidthDp}x${config.screenHeightDp} dp, shortest side ${config.smallestScreenWidthDp} dp, " +
-                (if (resources.getBoolean(R.bool.tall_sizes)) "tablet" else "phone") + " sizes",
-        )
     }
 
     companion object {

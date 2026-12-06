@@ -1,52 +1,38 @@
 package fyi.jocke.bredvid
 
 /**
- * What the app shows when: the decisions behind every view, without any
- * Android classes, so they can be unit-tested off the device. MainActivity
- * turns a [Look] into views and strings.xml text.
- *
- * The views' names also appear in logcat as "showing <view>".
+ * Which view the app shows when: decided without any Android classes, so it
+ * can be unit-tested off the device. MainActivity draws the view. The names
+ * also appear in logcat as "showing <view>".
  */
-enum class Screen(val label: String) {
+enum class Screen {
     /** Scanning, and no PC has answered. */
-    SEARCHING("searching"),
+    SEARCHING,
 
     /** The PCs that answered. */
-    FOUND("found"),
+    FOUND,
 
     /** From connecting until the picture arrives. */
-    CONNECTING("connecting"),
+    CONNECTING,
 
     /** The picture: nothing of the app is visible. */
-    STREAMING("streaming"),
+    STREAMING,
 
     /** The PC wants its code typed in. */
-    PAIR("pair"),
+    PAIR,
 
-    /** A stream that had been running dropped. */
-    DROPPED("dropped"),
+    /** A stream that had been running dropped, and the app is looking for the PC again. */
+    DROPPED,
+
+    /** It dropped and the app is no longer looking by itself: the list, under what happened. */
+    DROPPED_LIST,
 
     /** The stream was ended on the PC. */
-    CLOSED("closed"),
+    CLOSED,
 
     /** A connection failed at once, or the PC said no. */
-    ERROR("error"),
+    ERROR,
 }
-
-/** The outline around every view before the picture. */
-enum class Outline { DASHED, SOLID, WARN, NONE }
-
-/** The small square before the sentence. */
-enum class Dot { NONE, WAIT, BUSY, WARN }
-
-/** Which words the sentence uses. [TEXT] is an error's own text. */
-enum class Sentence { NONE, LOOKING, ONE_PC, PCS, CONNECTING, CODE, CLOSED, TEXT }
-
-/** The quieter line under the sentence. */
-enum class Line { NONE, CONNECTS_BY_ITSELF, PICK, LOOKING_AGAIN, ENDED_ON_PC, REASON }
-
-/** What the right-hand column holds. */
-enum class Side { NONE, HINTS, PCS, CONNECTING_FACTS, DROPPED_FACTS, KEYS }
 
 /** Why the PC asked for its code again, when it said so in a way the app has words for. */
 enum class PairWhy { WRONG_CODE, EXPIRED, BUSY, LOCKED }
@@ -71,8 +57,6 @@ data class Situation(
     val picture: Boolean = false,
     /** A PC asked for its code and the user hasn't answered or cancelled. */
     val pairing: Boolean = false,
-    /** The reason the PC gave with PAIR_REQUIRED. */
-    val pairReason: String? = null,
     val notice: Notice? = null,
     /** How many PCs the last scan found. */
     val pcs: Int = 0,
@@ -80,51 +64,17 @@ data class Situation(
     val now: Long = 0,
 )
 
-/** One view, as MainActivity draws it. */
-data class Look(
-    val screen: Screen,
-    val outline: Outline,
-    val dot: Dot,
-    val sentence: Sentence,
-    val line: Line,
-    val side: Side,
-    val cancel: Boolean = false,
-)
-
 object Screens {
-    private val PICTURE = Look(Screen.STREAMING, Outline.NONE, Dot.NONE, Sentence.NONE, Line.NONE, Side.NONE)
-
-    fun look(s: Situation): Look {
-        if (s.connecting) {
-            return if (s.picture) PICTURE else Look(
-                Screen.CONNECTING, Outline.SOLID, Dot.BUSY, Sentence.CONNECTING, Line.NONE, Side.CONNECTING_FACTS, cancel = true,
-            )
-        }
-        if (s.pairing) {
-            // Amber whenever the PC gave a reason the app shows.
-            val why = pairWhy(s.pairReason) != null
-            return Look(
-                Screen.PAIR, if (why) Outline.WARN else Outline.DASHED, Dot.NONE, Sentence.CODE,
-                if (why) Line.REASON else Line.NONE, Side.KEYS, cancel = true,
-            )
-        }
-        val list = if (s.pcs == 0) Side.HINTS else Side.PCS
-        return when (val notice = s.notice) {
-            is Notice.Dropped ->
-                // One PC would have been connected to already. With several the app
-                // can't choose, so it shows them without waiting for the window to end.
-                if (s.now < notice.until && s.pcs < 2) {
-                    Look(Screen.DROPPED, Outline.WARN, Dot.WARN, Sentence.TEXT, Line.LOOKING_AGAIN, Side.DROPPED_FACTS)
-                } else {
-                    Look(Screen.DROPPED, Outline.WARN, Dot.WARN, Sentence.TEXT, Line.NONE, list)
-                }
-            is Notice.Closed -> Look(Screen.CLOSED, Outline.DASHED, Dot.WAIT, Sentence.CLOSED, Line.ENDED_ON_PC, list)
-            is Notice.Failed -> Look(Screen.ERROR, Outline.WARN, Dot.NONE, Sentence.TEXT, Line.NONE, list)
-            null -> when (s.pcs) {
-                0 -> Look(Screen.SEARCHING, Outline.DASHED, Dot.WAIT, Sentence.LOOKING, Line.CONNECTS_BY_ITSELF, Side.HINTS)
-                1 -> Look(Screen.FOUND, Outline.DASHED, Dot.WAIT, Sentence.ONE_PC, Line.PICK, Side.PCS)
-                else -> Look(Screen.FOUND, Outline.DASHED, Dot.WAIT, Sentence.PCS, Line.PICK, Side.PCS)
-            }
+    fun pick(s: Situation): Screen = when {
+        s.connecting -> if (s.picture) Screen.STREAMING else Screen.CONNECTING
+        s.pairing -> Screen.PAIR
+        else -> when (val notice = s.notice) {
+            // One PC would have been connected to already. With several the app
+            // can't choose, so it shows them without waiting for the window to end.
+            is Notice.Dropped -> if (s.now < notice.until && s.pcs < 2) Screen.DROPPED else Screen.DROPPED_LIST
+            is Notice.Closed -> Screen.CLOSED
+            is Notice.Failed -> Screen.ERROR
+            null -> if (s.pcs == 0) Screen.SEARCHING else Screen.FOUND
         }
     }
 
@@ -136,9 +86,6 @@ object Screens {
         "locked" -> PairWhy.LOCKED
         else -> null
     }
-
-    /** "This phone" under 600dp on the short side, else "This tablet". */
-    fun isPhone(smallestWidthDp: Int): Boolean = smallestWidthDp < 600
 
     /**
      * Through the cable: the PC's `adb reverse` makes this device's own
@@ -184,26 +131,20 @@ class CodeEntry(
 ) {
     var digits = ""
         private set
-    private var sent = false
 
     /** Which of the six places the next digit goes to. */
     val next: Int get() = digits.length
 
-    /**
-     * A digit key. Returns the whole code when this was the sixth digit,
-     * exactly once; null for every other press.
-     */
+    /** A digit key. Returns the whole code when this was the sixth digit; null for every other press. */
     fun digit(d: Char): String? {
-        if (locked || sent || d !in '0'..'9' || digits.length >= LENGTH) return null
+        if (locked || d !in '0'..'9' || digits.length >= LENGTH) return null
         digits += d
-        if (digits.length < LENGTH) return null
-        sent = true
-        return digits
+        return digits.takeIf { it.length == LENGTH }
     }
 
-    /** The Delete key: takes the last digit back, until the code has been sent. */
+    /** The Delete key: takes the last digit back. */
     fun delete() {
-        if (!sent) digits = digits.dropLast(1)
+        digits = digits.dropLast(1)
     }
 
     companion object {
