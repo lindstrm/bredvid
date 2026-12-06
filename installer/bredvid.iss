@@ -18,8 +18,8 @@
 ;     certificate and that folder. A VDD the user installed is left alone.
 ;   - the driver: install-local.ps1 signs the package with a certificate made
 ;     on this PC (its key is deleted), trusts it and installs it, run hidden.
-;     If Windows refuses it (Smart App Control, S mode, App Control, an old
-;     Windows) or it fails, Setup says why and still finishes.
+;     If Windows refuses it (Smart App Control, S mode, App Control) or it
+;     fails, Setup says why and still finishes.
 ; Start with Windows belongs to the app (settings.json -> HKCU Run "Bredvid");
 ; the installer only removes that value on uninstall.
 
@@ -52,7 +52,9 @@ DisableReadyPage=yes
 DisableWelcomePage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+; Windows 11 23H2 (build 22631): the driver needs IddCx 1.10, and without it Bredvid has
+; nothing to show.
+MinVersion=10.0.22631
 PrivilegesRequired=admin
 WizardStyle=modern
 SetupIconFile={#BuildDir}\bredvid.ico
@@ -88,6 +90,12 @@ Type: files; Name: "{app}\driver\nefconw.exe"
 Type: files; Name: "{app}\driver\vdd_settings.xml"
 Type: files; Name: "{app}\driver\nefcon-*.log"
 Type: filesandordirs; Name: "{app}\driver\certs"
+
+[UninstallDelete]
+; install-local.ps1's own leftovers, and the folder if an older Setup made it.
+Type: files; Name: "{app}\driver\*.log"
+Type: dirifempty; Name: "{app}\driver"
+Type: dirifempty; Name: "{app}"
 
 [Files]
 Source: "{#BuildDir}\app\bredvid.exe"; DestDir: "{app}"; Flags: ignoreversion
