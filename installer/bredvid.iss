@@ -66,7 +66,7 @@ UninstallLogging=yes
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=out
-OutputBaseFilename=Bredvid-Setup-{#AppVersion}
+OutputBaseFilename=bredvid-setup-{#AppVersion}
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"

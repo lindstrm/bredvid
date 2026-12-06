@@ -19,8 +19,9 @@ pub struct Status {
     pub driver: Driver,
     /// Every display Windows has, in DXGI order.
     pub displays: Vec<Display>,
-    /// The device streaming now, or null.
-    pub session: Option<SessionInfo>,
+    /// The devices streaming now, in the order they started; each shows its
+    /// own virtual display (`SessionInfo::display`).
+    pub sessions: Vec<SessionInfo>,
     /// How the last session ended (also one that never got to stream, e.g.
     /// no virtual display), or null.
     pub last_end: Option<LastEnd>,
@@ -33,7 +34,8 @@ pub struct Status {
     pub log_path: String,
 }
 
-/// The Virtual Display Driver's display (the first `MTT1337` monitor).
+/// The Virtual Display Driver's first display (the first `MTT1337` monitor);
+/// `displays` lists them all (`is_virtual`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Driver {
     pub found: bool,
@@ -67,7 +69,7 @@ pub struct Device {
     /// Unix seconds.
     pub paired_at: u64,
     pub last_seen: u64,
-    /// It's the device streaming now.
+    /// It's one of the devices streaming now.
     pub connected: bool,
 }
 
@@ -102,7 +104,7 @@ pub struct Parts<'a> {
     pub host: HostInfo,
     pub server_error: Option<String>,
     pub outputs: &'a [Output],
-    pub session: Option<SessionInfo>,
+    pub sessions: Vec<SessionInfo>,
     pub last_end: Option<LastEnd>,
     pub devices: Vec<PairedDevice>,
     pub pending_code: Option<HostPendingCode>,
@@ -138,24 +140,35 @@ pub fn build(p: Parts) -> Status {
             is_virtual: o.is_virtual(),
         })
         .collect();
-    let streaming = p.session.as_ref().map(|s| s.device_id.as_str());
     let devices = p
         .devices
         .into_iter()
         .map(|d| Device {
-            connected: streaming == Some(d.device_id.as_str()),
+            connected: p.sessions.iter().any(|s| s.device_id == d.device_id),
             device_id: d.device_id,
             name: d.name,
             paired_at: d.paired_at,
             last_seen: d.last_seen,
         })
         .collect();
+    // A driver reload (another device's display being added) can rename a
+    // streaming display; its ID stays, so the desk keeps finding it.
+    let mut sessions = p.sessions;
+    for s in &mut sessions {
+        if let Some(o) = s
+            .display_id
+            .as_deref()
+            .and_then(|id| p.outputs.iter().find(|o| o.id() == id))
+        {
+            s.display = Some(o.device_name.clone());
+        }
+    }
     Status {
         host: p.host,
         server_error: p.server_error,
         driver,
         displays,
-        session: p.session,
+        sessions,
         last_end: p.last_end,
         devices,
         pending_code: p.pending_code.map(PendingCode::from),
@@ -172,8 +185,15 @@ pub enum TrayLook {
     Warning,
 }
 
+/// Whether a session shows its display at the device's own size (the test
+/// pattern always does).
+pub fn fits(s: &SessionInfo) -> bool {
+    s.display.is_none() || (s.width, s.height) == (s.client_width, s.client_height)
+}
+
 /// The tray's status line and icon: "Galaxy Tab S6 · USB · 60 fps",
-/// "Galaxy Tab S6 · wrong size", "No virtual display", "Waiting for a device".
+/// "2 devices · Galaxy Tab S6, Pixel 10 Pro", "Galaxy Tab S6 · wrong size",
+/// "No virtual display", "Waiting for a device".
 pub fn tray_line(s: &Status) -> (String, TrayLook) {
     if let Some(err) = &s.server_error {
         let short = if err.contains("in use") {
@@ -183,23 +203,36 @@ pub fn tray_line(s: &Status) -> (String, TrayLook) {
         };
         return (format!("{short} · open Bredvid"), TrayLook::Warning);
     }
-    if let Some(session) = &s.session {
-        let fits = session.display.is_none()
-            || (session.width, session.height) == (session.client_width, session.client_height);
-        if !fits {
+    let wrong: Vec<&SessionInfo> = s.sessions.iter().filter(|x| !fits(x)).collect();
+    match wrong[..] {
+        [] => {}
+        [one] => return (format!("{} · wrong size", one.device), TrayLook::Warning),
+        _ => {
             return (
-                format!("{} · wrong size", session.device),
+                format!("{} devices · wrong size", wrong.len()),
                 TrayLook::Warning,
             );
         }
-        let how = match session.transport {
-            bredvid_host::server::Transport::Usb => "USB",
-            bredvid_host::server::Transport::Wifi => "Wi-Fi",
-        };
-        return (
-            format!("{} · {how} · {} fps", session.device, session.fps),
-            TrayLook::Streaming,
-        );
+    }
+    match &s.sessions[..] {
+        [] => {}
+        [session] => {
+            let how = match session.transport {
+                bredvid_host::server::Transport::Usb => "USB",
+                bredvid_host::server::Transport::Wifi => "Wi-Fi",
+            };
+            return (
+                format!("{} · {how} · {} fps", session.device, session.fps),
+                TrayLook::Streaming,
+            );
+        }
+        all => {
+            let names: Vec<&str> = all.iter().map(|x| x.device.as_str()).collect();
+            return (
+                format!("{} devices · {}", all.len(), names.join(", ")),
+                TrayLook::Streaming,
+            );
+        }
     }
     if !s.driver.found {
         return ("No virtual display".into(), TrayLook::Warning);
@@ -218,8 +251,9 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    const FIXTURES: [&str; 6] = [
+    const FIXTURES: [&str; 7] = [
         "streaming",
+        "two-devices",
         "mismatch",
         "waiting",
         "nodriver",
@@ -265,6 +299,7 @@ mod tests {
             lines,
             [
                 "streaming: Galaxy Tab S6 · USB · 60 fps (Streaming)",
+                "two-devices: 2 devices · Galaxy Tab S6, Pixel 10 Pro (Streaming)",
                 "mismatch: Galaxy Tab S6 · wrong size (Warning)",
                 "waiting: Waiting for a device (Idle)",
                 "nodriver: No virtual display (Warning)",
@@ -300,14 +335,17 @@ mod tests {
             paired_at: 1,
             last_seen: 2,
         };
-        let session = fixture("streaming").1.session;
+        let mut sessions = fixture("streaming").1.sessions;
+        // Renamed by a driver reload: found again by its monitor ID.
+        sessions[0].display = Some("\\\\.\\DISPLAY11".into());
+        sessions[0].display_id = Some(outputs[2].monitor_id.clone());
         let status = build(Parts {
             host: fixture("streaming").1.host,
             server_error: None,
             outputs: &outputs,
-            session: session.clone(),
+            sessions: sessions.clone(),
             last_end: None,
-            devices: vec![device(&session.unwrap().device_id), device("other")],
+            devices: vec![device(&sessions[0].device_id), device("other")],
             pending_code: None,
             settings: Settings::default(),
             log_path: "bredvid.log".into(),
@@ -341,15 +379,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             [true, false]
         );
+        assert_eq!(
+            status.sessions[0].display.as_deref(),
+            Some("\\\\.\\DISPLAY3")
+        );
         let none = build(Parts {
             outputs: &outputs[..2],
-            session: None,
+            sessions: vec![],
             devices: vec![],
             ..Parts {
                 host: status.host.clone(),
                 server_error: None,
                 outputs: &[],
-                session: None,
+                sessions: vec![],
                 last_end: None,
                 devices: vec![],
                 pending_code: None,
@@ -358,5 +400,22 @@ mod tests {
             }
         });
         assert!(!none.driver.found);
+    }
+
+    #[test]
+    fn two_devices_are_both_connected_and_a_wrong_size_shows() {
+        let mut s = fixture("two-devices").1;
+        assert_eq!(s.sessions.len(), 2);
+        assert!(s.devices.iter().all(|d| d.connected));
+        s.sessions[1].height = 1440;
+        assert_eq!(
+            tray_line(&s),
+            ("Pixel 10 Pro · wrong size".into(), TrayLook::Warning)
+        );
+        s.sessions[0].height = 1440;
+        assert_eq!(
+            tray_line(&s),
+            ("2 devices · wrong size".into(), TrayLook::Warning)
+        );
     }
 }

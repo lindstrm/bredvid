@@ -3,7 +3,7 @@
 // fixtures/<name>.json, answers the commands like the app would (in memory),
 // emits "status" after changes, and fakes the once-a-second "stats" stream.
 //
-//   ?fixture=<name>   streaming (default), mismatch, waiting, nodriver, pairing, port-in-use
+//   ?fixture=<name>   streaming (default), two-devices, mismatch, waiting, nodriver, pairing, port-in-use
 //   &stats=0          no fake stats
 //   &reject=1         set_settings rejects (start with Windows failing)
 //
@@ -47,26 +47,30 @@ window.__BREDVID_FAKE__ = (() => {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   }
-  const rnd = mulberry32(7373);
-  let run = { moving: false, left: 0, i: 0 };
-  function nextSample() {
-    if (run.left <= 0) {
-      const moving = !run.moving;
-      run = { moving, left: moving ? 8 + Math.floor(rnd() * 14) : 3 + Math.floor(rnd() * 7), i: 0 };
+  // One seeded stream per device, so each line moves on its own.
+  const streams = {};
+  function nextSample(id) {
+    const st = (streams[id] ||= { rnd: mulberry32(7373 + Object.keys(streams).length), run: { moving: false, left: 0, i: 0 } });
+    const rnd = st.rnd;
+    if (st.run.left <= 0) {
+      const moving = !st.run.moving;
+      st.run = { moving, left: moving ? 8 + Math.floor(rnd() * 14) : 3 + Math.floor(rnd() * 7), i: 0 };
     }
-    run.left -= 1;
-    run.i += 1;
-    if (!run.moving) return { fps: 1, mbps: 0.2 + rnd() * 0.15 };
-    return { fps: 58 + Math.round(rnd() * 2), mbps: run.i === 1 ? 9 + rnd() * 4 : 18.2 + rnd() * 2.2 };
+    st.run.left -= 1;
+    st.run.i += 1;
+    if (!st.run.moving) return { device_id: id, fps: 1, mbps: 0.2 + rnd() * 0.15 };
+    return { device_id: id, fps: 58 + Math.round(rnd() * 2), mbps: st.run.i === 1 ? 9 + rnd() * 4 : 18.2 + rnd() * 2.2 };
   }
 
   function startStats() {
-    if (statsTimer || P.get("stats") === "0" || !state.session) return;
+    if (statsTimer || P.get("stats") === "0" || !state.sessions.length) return;
     // A minute of history first, so a screenshot shows a full trace.
-    for (let i = 0; i < 59; i++) emit("stats", nextSample());
-    emit("stats", { fps: 60, mbps: 19.2 });
+    state.sessions.forEach((x, n) => {
+      for (let i = 0; i < 59; i++) emit("stats", nextSample(x.device_id));
+      emit("stats", { device_id: x.device_id, fps: 60, mbps: n ? 7.4 : 19.2 });
+    });
     statsTimer = setInterval(() => {
-      if (state.session) emit("stats", nextSample());
+      for (const x of state.sessions) emit("stats", nextSample(x.device_id));
     }, 1000);
   }
 
@@ -96,7 +100,7 @@ window.__BREDVID_FAKE__ = (() => {
     state = await readJSON(`fixtures/${encodeURIComponent(name)}.json`);
     if (state.pending_code) codeDeadline = Date.now() + state.pending_code.expires_in_s * 1000;
     // "Now" is two minutes after the newest time stamp in the fixture.
-    const times = [state.session?.since, state.last_end?.at, ...state.devices.map((d) => d.last_seen)].filter(Boolean);
+    const times = [...state.sessions.map((x) => x.since), state.last_end?.at, ...state.devices.map((d) => d.last_seen)].filter(Boolean);
     const fixtureNow = (times.length ? Math.max(...times) : Date.now() / 1000) + 120;
     api.clockOffsetMs = fixtureNow * 1000 - Date.now();
   }
@@ -110,18 +114,23 @@ window.__BREDVID_FAKE__ = (() => {
         if (!statsTimer) setTimeout(startStats, 0);
         return snapshot();
       case "disconnect": {
-        const x = state.session;
-        if (!x) return false;
-        state.last_end = { device: x.device, device_id: x.device_id, reason: "disconnected", error: null, started: true, at: Math.round((Date.now() + api.clockOffsetMs) / 1000) };
-        for (const d of state.devices) d.connected = false;
-        state.session = null;
+        // With device_id: that device; without: every device.
+        const id = args?.device_id;
+        const gone = state.sessions.filter((x) => id === undefined || x.device_id === id);
+        if (!gone.length) return false;
+        const at = Math.round((Date.now() + api.clockOffsetMs) / 1000);
+        for (const x of gone) {
+          state.last_end = { device: x.device, device_id: x.device_id, reason: "disconnected", error: null, started: true, at };
+          for (const d of state.devices) if (d.device_id === x.device_id) d.connected = false;
+        }
+        state.sessions = state.sessions.filter((x) => !gone.includes(x));
         changed();
         return true;
       }
       case "forget_device": {
         const before = state.devices.length;
         state.devices = state.devices.filter((d) => d.device_id !== args.device_id);
-        if (state.session?.device_id === args.device_id) state.session = null;
+        state.sessions = state.sessions.filter((x) => x.device_id !== args.device_id);
         changed();
         return state.devices.length !== before;
       }
@@ -161,6 +170,14 @@ window.__BREDVID_FAKE__ = (() => {
     });
   }
 
-  const api = { load, invoke, listen, emit, clockOffsetMs: 0, state: () => state };
+  // Every command call, for the interaction checks.
+  const calls = [];
+  const logged = invoke;
+  async function record(cmd, args) {
+    calls.push({ cmd, args: args === undefined ? null : clone(args) });
+    return logged(cmd, args);
+  }
+
+  const api = { load, invoke: record, listen, emit, clockOffsetMs: 0, state: () => state, calls };
   return api;
 })();

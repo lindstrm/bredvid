@@ -5,7 +5,7 @@
 use crate::cursor::{self, Kind, Shape};
 use std::mem::ManuallyDrop;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -17,6 +17,13 @@ use windows::core::{Interface, Result as WinResult};
 
 /// NV12 frames in flight; the encoder reads them asynchronously.
 const RING: usize = 4;
+/// While duplication is lost, look the display up again this often: a VDD
+/// reload (another device's display being added, or a new mode) re-creates
+/// every virtual display, and the old output object stays dead.
+const REFIND_EVERY: Duration = Duration::from_millis(500);
+/// Gone (not just busy, as behind a UAC prompt) for this long: give up, so
+/// the session ends without CLOSE and the device reconnects by itself.
+const GONE_FOR: Duration = Duration::from_secs(10);
 
 pub trait Context<T> {
     fn ctx(self, what: &str) -> Result<T, String>;
@@ -45,6 +52,13 @@ pub struct Capture {
     pub height: u32,
     ctx: ID3D11DeviceContext,
     output: IDXGIOutput1,
+    /// `display::Output::id` of what is captured, to find it again after a
+    /// driver reload; empty: don't look.
+    display_id: String,
+    /// While duplication is lost: when the display was last looked up
+    /// again, and since when it has been missing.
+    looked: Option<Instant>,
+    missing: Option<Instant>,
     dup: Option<IDXGIOutputDuplication>,
     /// The latest desktop image, without the pointer.
     desktop: ID3D11Texture2D,
@@ -61,7 +75,9 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn new(adapter: u32, output: u32, fps: u32) -> Result<Self, String> {
+    /// `display_id` is the output's `display::Output::id`, used to find it
+    /// again if the driver re-creates it (empty: never look).
+    pub fn new(adapter: u32, output: u32, fps: u32, display_id: &str) -> Result<Self, String> {
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().ctx("DXGI")?;
             let dxgi_adapter = factory.EnumAdapters1(adapter).ctx("adapter")?;
@@ -206,6 +222,9 @@ impl Capture {
                 height,
                 ctx,
                 output,
+                display_id: display_id.to_string(),
+                looked: None,
+                missing: None,
                 dup: None,
                 desktop,
                 composed,
@@ -243,16 +262,49 @@ impl Capture {
         }
     }
 
+    /// After a driver reload the old output object never works again: look
+    /// the display up by its ID (on this GPU) and capture the new object.
+    /// Fails once it has been missing for [`GONE_FOR`].
+    fn find_again(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        if self.display_id.is_empty() || self.looked.is_some_and(|t| now - t < REFIND_EVERY) {
+            return Ok(());
+        }
+        self.looked = Some(now);
+        match find_output(self.luid, &self.display_id) {
+            Some(output) => {
+                self.output = output;
+                self.missing = None;
+                Ok(())
+            }
+            None => {
+                let since = *self.missing.get_or_insert(now);
+                if now - since >= GONE_FOR {
+                    Err(
+                        "the virtual display went away (the driver reloaded?); connect again"
+                            .into(),
+                    )
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
     /// Waits up to `timeout` for the screen or the pointer to change; returns
     /// whether either did.
     pub fn update(&mut self, timeout: Duration) -> Result<bool, String> {
         let Some(dup) = self.dup.clone() else {
-            // Lost (UAC prompt, lock screen, mode change); retry now and then.
+            // Lost (UAC prompt, lock screen, mode change, driver reload);
+            // retry now and then.
             thread::sleep(Duration::from_millis(100));
             match self.duplicate() {
-                Ok(d) => self.dup = Some(d),
+                Ok(d) => {
+                    self.dup = Some(d);
+                    (self.looked, self.missing) = (None, None);
+                }
                 Err(e) if e.contains("changed from") => return Err(e),
-                Err(_) => {}
+                Err(_) => self.find_again()?,
             }
             return Ok(false);
         };
@@ -421,6 +473,40 @@ impl Capture {
             );
         }
         Ok(())
+    }
+}
+
+/// The output whose `display::Output::id` is `id`, on the adapter with
+/// `luid` (the capture device only works there), from a fresh DXGI factory.
+fn find_output(luid: u64, id: &str) -> Option<IDXGIOutput1> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut a = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(a) {
+            a += 1;
+            let l = adapter.GetDesc1().ok()?.AdapterLuid;
+            if (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart) != luid {
+                continue;
+            }
+            let mut o = 0;
+            while let Ok(output) = adapter.EnumOutputs(o) {
+                o += 1;
+                let Ok(desc) = output.GetDesc() else {
+                    continue;
+                };
+                let monitor = crate::display::monitor_id(&desc.DeviceName);
+                let name = crate::display::wide(&desc.DeviceName);
+                let found = if monitor.is_empty() {
+                    name == id
+                } else {
+                    monitor == id
+                };
+                if found {
+                    return output.cast().ok();
+                }
+            }
+        }
+        None
     }
 }
 

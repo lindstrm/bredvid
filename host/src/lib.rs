@@ -1,3 +1,4 @@
+pub mod assign;
 pub mod cursor;
 pub mod discovery;
 pub mod display;

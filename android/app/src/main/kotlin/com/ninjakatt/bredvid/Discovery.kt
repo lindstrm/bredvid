@@ -1,4 +1,4 @@
-package fyi.jocke.bredvid
+package com.ninjakatt.bredvid
 
 import android.os.SystemClock
 import org.json.JSONException

@@ -31,10 +31,54 @@ impl Output {
     pub fn is_virtual(&self) -> bool {
         self.monitor_id.contains("MTT1337")
     }
+
+    /// What identifies the display across driver reloads and restarts: its
+    /// monitor ID (`MONITOR\MTT1337\{...}\0002`; every VDD display has its
+    /// own), or the `\\.\DISPLAYn` name if Windows gave it none.
+    pub fn id(&self) -> &str {
+        if self.monitor_id.is_empty() {
+            &self.device_name
+        } else {
+            &self.monitor_id
+        }
+    }
+}
+
+/// The VDD displays' [`Output::id`]s.
+pub fn vdd_ids() -> Result<Vec<String>, String> {
+    Ok(outputs()?
+        .iter()
+        .filter(|o| o.is_virtual())
+        .map(|o| o.id().to_string())
+        .collect())
+}
+
+/// The VDD display whose [`Output::id`] is `id`, if Windows lists it.
+pub fn find_vdd(id: &str) -> Result<Option<Output>, String> {
+    Ok(outputs()?
+        .into_iter()
+        .find(|o| o.is_virtual() && o.id() == id))
+}
+
+/// The monitor ID of the display named `device_name` (a NUL-terminated
+/// `\\.\DISPLAYn`), or "" if Windows doesn't say.
+#[cfg(windows)]
+pub(crate) fn monitor_id(device_name: &[u16]) -> String {
+    use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    use windows::core::PCWSTR;
+    let mut dd = DISPLAY_DEVICEW {
+        cb: size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    if unsafe { EnumDisplayDevicesW(PCWSTR(device_name.as_ptr()), 0, &mut dd, 0) }.as_bool() {
+        wide(&dd.DeviceID)
+    } else {
+        String::new()
+    }
 }
 
 #[cfg(windows)]
-fn wide(s: &[u16]) -> String {
+pub(crate) fn wide(s: &[u16]) -> String {
     let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
     String::from_utf16_lossy(&s[..end])
 }
@@ -42,8 +86,6 @@ fn wide(s: &[u16]) -> String {
 #[cfg(windows)]
 pub fn outputs() -> Result<Vec<Output>, String> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-    use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
-    use windows::core::PCWSTR;
 
     let names = friendly_names();
     let mut list = Vec::new();
@@ -58,18 +100,7 @@ pub fn outputs() -> Result<Vec<Output>, String> {
             let mut o = 0;
             while let Ok(output) = adapter.EnumOutputs(o) {
                 if let Ok(desc) = output.GetDesc() {
-                    let mut dd = DISPLAY_DEVICEW {
-                        cb: size_of::<DISPLAY_DEVICEW>() as u32,
-                        ..Default::default()
-                    };
-                    let monitor_id =
-                        if EnumDisplayDevicesW(PCWSTR(desc.DeviceName.as_ptr()), 0, &mut dd, 0)
-                            .as_bool()
-                        {
-                            wide(&dd.DeviceID)
-                        } else {
-                            String::new()
-                        };
+                    let monitor_id = monitor_id(&desc.DeviceName);
                     let device_name = wide(&desc.DeviceName);
                     let r = desc.DesktopCoordinates;
                     list.push(Output {

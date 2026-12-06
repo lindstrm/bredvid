@@ -1,4 +1,4 @@
-package fyi.jocke.bredvid
+package com.ninjakatt.bredvid
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo.CodecCapabilities

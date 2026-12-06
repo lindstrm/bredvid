@@ -9,3 +9,7 @@ android/build/
 android/app/build/
 android/local.properties
 *.h264
+
+# Signing keys never belong in the repo.
+*.jks
+keystore.properties

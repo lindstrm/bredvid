@@ -1,4 +1,4 @@
-package fyi.jocke.bredvid
+package com.ninjakatt.bredvid
 
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec

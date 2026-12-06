@@ -3,7 +3,7 @@
 //
 // Inside the app it talks to window.__TAURI__. Outside (a browser, for
 // screenshots) it loads fake.js, which serves fixtures/<name>.json:
-//   index.html?fixture=streaming|mismatch|waiting|nodriver|pairing|port-in-use
+//   index.html?fixture=streaming|two-devices|mismatch|waiting|nodriver|pairing|port-in-use
 //   &stats=0     no fake bitrate stream (on by default while a session runs)
 //   &reject=1    set_settings rejects, to show the inline error
 "use strict";
@@ -31,16 +31,17 @@
   let pending = null; // { device, code, deadline, eventAt }: the code on screen
   let paired = null; // { device, code, until }: "<Device> is paired."
   let confirmForget = null; // device_id whose Forget asks for confirmation
-  let samples = []; // Mbit/s from "stats"
-  let lastFps = null;
-  let sessionKey = null; // device_id + since: a new session clears the trace
+  // Per streaming device: { since, samples (Mbit/s from "stats"), fps }. A
+  // new session for a device (a different since) starts its trace over.
+  let rates = {};
   let desk = null; // what layoutDesk() places
 
   // ---------------------------------------------------------------- commands
 
-  async function run(cmd, args, place) {
-    if (busy.has(cmd)) return undefined;
-    busy.add(cmd);
+  // `key` marks what is busy (default the command; per device for Disconnect).
+  async function run(cmd, args, place, key = cmd) {
+    if (busy.has(key)) return undefined;
+    busy.add(key);
     delete errs[place];
     render();
     try {
@@ -49,7 +50,7 @@
       errs[place] = String(e?.message ?? e);
       return undefined;
     } finally {
-      busy.delete(cmd);
+      busy.delete(key);
       render();
     }
   }
@@ -63,8 +64,10 @@
   }
 
   const ACTIONS = {
-    disconnect: async () => {
-      await run("disconnect", undefined, "now");
+    // With a data-id: that device; without: every device.
+    disconnect: async (el) => {
+      const id = el.dataset.id;
+      await run("disconnect", id ? { device_id: id } : undefined, "now", id ? `disconnect:${id}` : "disconnect");
       refresh();
     },
     open_display_settings: (el) => run("open_display_settings", undefined, el.closest(".desk") ? "desk" : "now"),
@@ -136,6 +139,8 @@
   // ------------------------------------------------------------ derived state
 
   const fits = (x) => !x.display || (x.width === x.client_width && x.height === x.client_height);
+  // "Galaxy Tab S6", "Galaxy Tab S6 and Pixel 10 Pro", "A, B and C".
+  const and = (list) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);
   const pendingLeft = () => (pending ? Math.max(0, Math.ceil((pending.deadline - Date.now()) / 1000)) : 0);
   const pairedNow = () => paired && Date.now() < paired.until;
 
@@ -143,17 +148,22 @@
   // something else is the main state (in the band above it).
   function derive(s) {
     if (s.server_error) return "server";
-    if (s.session) return fits(s.session) ? "streaming" : "mismatch";
+    if (s.sessions.length) return s.sessions.every(fits) ? "streaming" : "mismatch";
     if (!s.driver.found) return "nodriver";
     if (pendingLeft() > 0) return "pairing";
     if (pairedNow()) return "paired";
     return "waiting";
   }
 
-  // The display the tablet shows: the session's, or (idle) the virtual one.
+  // The display a session shows (null for the test pattern).
+  const shownOn = (s, x) => (x.display ? s.displays.find((d) => d.device_name === x.display) || null : null);
+  // The session showing display d, if any.
+  const showing = (s, d) => s.sessions.find((x) => x.display && x.display === d.device_name) || null;
+  // With one device or none: the display it shows, or (idle) the first virtual one.
   function target(s) {
-    if (s.session) return s.session.display ? s.displays.find((d) => d.device_name === s.session.display) || null : null;
-    return s.displays.find((d) => d.is_virtual) || null;
+    if (s.sessions.length === 1) return shownOn(s, s.sessions[0]);
+    if (!s.sessions.length) return s.displays.find((d) => d.is_virtual) || null;
+    return null;
   }
 
   // "right of display 2", "below displays 1 and 2", from desktop coordinates.
@@ -228,17 +238,17 @@
 
   function renderDesk(s, state) {
     const t = target(s);
-    const x = s.session;
     const rects = s.displays.map((d) => ({ d, x: d.x, y: d.y, w: d.width, h: d.height }));
     const boxes = [];
     for (const r of rects) {
       const d = r.d;
+      const x = showing(s, d);
       let cls = "d";
       let line1;
       let line2;
       let ghost = "";
       let aria;
-      if (d === t && x) {
+      if (x) {
         cls += " v lit";
         line1 = `<span class="nm">${esc(x.device)}</span>`;
         line2 = fits(x) ? size(d.width, d.height) : `${size(d.width, d.height)}, stretched to fit`;
@@ -248,7 +258,8 @@
           r.ghost = x.client_height / x.client_width;
           ghost = '<span class="ghost"></span>';
         }
-      } else if (d === t) {
+      } else if (d.is_virtual) {
+        // A virtual display no device is showing.
         cls += " v off";
         line1 = '<span class="nm">Nothing connected</span>';
         line2 = `${esc(short(d.device_name))} · ${size(d.width, d.height)}`;
@@ -273,8 +284,16 @@
       boxes.push({ r: g, html: `<div class="d v gone" role="img" aria-label="No virtual display"><span class="n" aria-hidden="true">${n}</span><span class="lbl" aria-hidden="true"><span><span class="nm">No virtual display</span></span></span></div>` });
     }
     let hint = "";
+    const change = `${button("open_display_settings", "Change in Windows display settings", { cls: "link quiet" })}${errs.desk ? `<span class="err">${esc(errs.desk)}</span>` : ""}`;
     if (t) {
-      hint = `<p class="where"><span>Now: ${esc(where(t, s.displays))}</span>${button("open_display_settings", "Change in Windows display settings", { cls: "link quiet" })}${errs.desk ? `<span class="err">${esc(errs.desk)}</span>` : ""}</p>`;
+      hint = `<p class="where"><span>Now: ${esc(where(t, s.displays))}</span>${change}</p>`;
+    } else if (s.sessions.length > 1) {
+      // One line per device: "Pixel 10 Pro: right of display 3".
+      const lines = s.sessions
+        .map((x) => [x, shownOn(s, x)])
+        .filter(([, d]) => d)
+        .map(([x, d]) => `<span>${esc(x.device)}: <span class="nw">${esc(where(d, s.displays))}</span></span>`);
+      if (lines.length) hint = `<p class="where">${lines.join("")}${change}</p>`;
     }
     const empty = !boxes.length ? '<p class="empty" style="position:absolute;left:0;top:50%;transform:translateY(-50%)">Windows reported no displays.</p>' : "";
     desk = { boxes, up: false, state };
@@ -335,10 +354,45 @@
     });
   }
 
+  // Two or more devices: a line each, with its own Disconnect.
+  function manyHTML(s, state, h1, err) {
+    const bad = s.sessions.filter((x) => !fits(x));
+    const say = state === "mismatch"
+      ? `${bad.length === 1 ? `${esc(bad[0].device)} is` : `${bad.length} devices are`} showing a stretched picture.`
+      : `${esc(and(s.sessions.map((x) => x.device)))} are connected.`;
+    const encs = [...new Set(s.sessions.map(encoderOn).filter(Boolean))];
+    const facts = [`${s.sessions.length} virtual displays`, encs.length === 1 ? encs[0] : null].filter(Boolean).map((p) => `<span class="nw">${esc(p)}</span>`).join(" · ");
+    const rows = s.sessions.map((x) => {
+      const d = shownOn(s, x);
+      const ok = fits(x);
+      const parts = ok
+        ? [d ? `display ${d.index}` : null, how(x.transport), size(x.width, x.height), x.fps ? `${x.fps} fps` : null]
+        : [`${short(x.display)} is ${size(x.width, x.height)}, the device ${size(x.client_width, x.client_height)}`, how(x.transport)];
+      const st = parts.filter(Boolean).map((p) => `<span class="nw">${esc(p)}</span>`).join(" · ");
+      const label = `Disconnect ${x.device}`;
+      return `<div class="ses${ok ? "" : " warn"}"><i class="dot" aria-hidden="true"></i><span class="nm" title="${esc(x.device)}">${esc(x.device)}</span><span class="st" title="${esc([x.encoder, x.adapter && `on ${x.adapter}`].filter(Boolean).join(" "))}">${st}</span><b class="mb" data-rate="${esc(x.device_id)}"></b>${button("disconnect", "Disconnect", { cls: "btn sm", cmd: `disconnect:${x.device_id}`, id: x.device_id, attrs: ` aria-label="${esc(label)}"` })}</div>`;
+    }).join("");
+    const fix = state === "mismatch"
+      ? `<div class="a2">${button("open_display_settings", "Open display settings", { cls: "btn pri" })}</div>`
+      : "";
+    const more = state === "mismatch"
+      ? `<p class="more">${s.settings.match_resolution ? "Bredvid couldn’t switch the display by itself (Open log says why). Set it there, or connect again to retry." : "Set the display to the device’s size there, or turn on “Match the device’s resolution” below and connect again."}</p>`
+      : "";
+    return {
+      cls: state === "mismatch" ? "s-warn many" : "many",
+      html: `${h1(say)}<div class="a1">${button("disconnect", "Disconnect all")}</div>
+<p class="facts">${facts}</p>${fix}
+<div class="sessions" role="list" aria-label="Connected devices">${rows}</div>${more}${err}`,
+    };
+  }
+
   function nowHTML(s, state) {
-    const x = s.session;
+    const x = s.sessions[0];
     const err = errs.now ? `<p class="err" role="alert">${esc(errs.now)}</p>` : "";
     const h1 = (text) => `<h1><i class="dot" aria-hidden="true"></i><span aria-live="polite">${text}</span></h1>`;
+    if ((state === "streaming" || state === "mismatch") && s.sessions.length > 1) return manyHTML(s, state, h1, err);
+    // One device: Disconnect names it, so a second one connecting meanwhile keeps streaming.
+    const off = (label, cls = "btn") => button("disconnect", label, { cls, cmd: x ? `disconnect:${x.device_id}` : "disconnect", id: x?.device_id || "" });
     switch (state) {
       case "streaming": {
         const t = target(s);
@@ -349,7 +403,7 @@
         const full = [x.encoder, x.adapter && `on ${x.adapter}`].filter(Boolean).join(" ");
         return {
           cls: "",
-          html: `${h1(say)}<div class="a1">${button("disconnect", "Disconnect")}</div>
+          html: `${h1(say)}<div class="a1">${off("Disconnect")}</div>
 <p class="facts" title="${esc(full)}">${facts}</p>
 <div class="a2 rate" title="Frames are only sent when the screen changes, so this falls to about 0.2 Mbit/s when nothing moves."><b id="mbps"></b><svg id="trace" viewBox="0 0 ${SAMPLES - 1} 32" preserveAspectRatio="none" role="img" aria-label="Bitrate over the last minute"><polygon fill="currentColor" opacity=".1" points=""/><polyline fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/></svg></div>${err}`,
         };
@@ -363,7 +417,7 @@
           : `Set ${disp} to ${want} there, or turn on “Match the device’s resolution” below and connect again.`;
         return {
           cls: "s-warn",
-          html: `${h1(`${esc(x.device)} is showing a stretched picture.`)}<div class="a1">${button("disconnect", "Disconnect")}</div>
+          html: `${h1(`${esc(x.device)} is showing a stretched picture.`)}<div class="a1">${off("Disconnect")}</div>
 <p class="facts">${disp} is ${size(x.width, x.height)} and the tablet is ${want}, so text looks soft.</p>
 <div class="a2">${button("open_display_settings", "Open display settings", { cls: "btn pri" })}</div>
 <p class="more">${more}</p>${err}`,
@@ -446,7 +500,6 @@
   }
 
   function renderDevices(s) {
-    const x = s.session;
     let html;
     if (!s.devices.length) {
       html = s.server_error
@@ -455,8 +508,9 @@
     } else {
       html = s.devices.map((d) => {
         let st;
-        if (d.connected && x && x.device_id === d.device_id) {
-          const t = target(s);
+        const x = d.connected ? s.sessions.find((y) => y.device_id === d.device_id) : null;
+        if (x) {
+          const t = shownOn(s, x);
           st = `<span class="st live">${how(x.transport)} · ${t ? `showing display ${t.index}` : "connected"}</span>`;
         } else if (d.connected) {
           st = '<span class="st live">connected</span>';
@@ -477,9 +531,12 @@
 
   function renderFoot(s) {
     const d = s.driver;
-    const drv = d.found
-      ? `<span class="drv"><i class="dot" aria-hidden="true"></i>Virtual display · ready · ${esc(short(d.device_name))}</span>`
-      : '<span class="drv bad"><i class="dot" aria-hidden="true"></i>Virtual display · not found</span>';
+    const vs = s.displays.filter((v) => v.is_virtual);
+    const drv = !d.found
+      ? '<span class="drv bad"><i class="dot" aria-hidden="true"></i>Virtual display · not found</span>'
+      : vs.length > 1
+        ? `<span class="drv"><i class="dot" aria-hidden="true"></i>${vs.length} virtual displays · ready · ${esc(vs.map((v) => short(v.device_name)).join(", "))}</span>`
+        : `<span class="drv"><i class="dot" aria-hidden="true"></i>Virtual display · ready · ${esc(short(d.device_name))}</span>`;
     const err = errs.foot ? `<span class="err">${esc(errs.foot)}</span>` : "";
     setHTML($("foot"), `${drv}<span class="r">${err}${button("open_log", "Open log", { cls: "link quiet", attrs: ` title="${esc(s.log_path)}"` })}<span>bredvid ${esc(s.host.version)}</span></span>`);
   }
@@ -498,7 +555,7 @@
       ctl.out.textContent = mbit(v.bitrate_kbps);
       ctl.bitrate.setAttribute("aria-valuetext", mbit(v.bitrate_kbps));
     }
-    const match = s.session ? `Match the device (${s.session.client_fps} Hz)` : "Match the device";
+    const match = s.sessions.length === 1 ? `Match the device (${s.sessions[0].client_fps} Hz)` : "Match the device";
     if (ctl.fps.options[0].textContent !== match) ctl.fps.options[0].textContent = match;
     let custom = ctl.fps.querySelector("option[data-custom]");
     const known = [...ctl.fps.options].some((o) => !o.dataset.custom && Number(o.value) === v.fps);
@@ -573,15 +630,25 @@
   // ------------------------------------------------------- bitrate and countdown
 
   function updateRate() {
+    // Several devices: each line has its own figure.
+    for (const el of document.querySelectorAll("[data-rate]")) {
+      const r = rates[el.dataset.rate];
+      const v = r?.samples[r.samples.length - 1];
+      el.textContent = v === undefined ? "– Mbit/s" : `${v.toFixed(1)} Mbit/s`;
+      el.classList.toggle("none", v === undefined);
+    }
     const b = $("mbps");
-    if (!b) return;
+    if (!b || !S?.sessions.length) return;
+    const one = rates[S.sessions[0].device_id] || { samples: [], fps: null };
+    const samples = one.samples;
+    const lastFps = one.fps;
     const last = samples[samples.length - 1];
     b.textContent = last === undefined ? "– Mbit/s" : `${last.toFixed(1)} Mbit/s`;
     b.classList.toggle("none", last === undefined);
     const rate = b.parentElement;
     if (lastFps !== null) rate.dataset.fps = lastFps;
     const svg = $("trace");
-    const target = S?.session ? S.session.bitrate_kbps / 1000 : 20;
+    const target = S.sessions[0].bitrate_kbps / 1000;
     const top = Math.max(target * 1.1, ...samples.map((v) => v * 1.05), 1);
     const off = SAMPLES - samples.length;
     const pts = samples.map((v, i) => `${off + i},${(30 - (v / top) * 28).toFixed(1)}`).join(" ");
@@ -633,12 +700,12 @@
 
   function apply(s) {
     if (!s) return;
-    const key = s.session ? `${s.session.device_id}@${s.session.since}` : null;
-    if (key !== sessionKey) {
-      samples = [];
-      lastFps = null;
-      sessionKey = key;
+    const next = {};
+    for (const x of s.sessions) {
+      const r = rates[x.device_id];
+      next[x.device_id] = r && r.since === x.since ? r : { since: x.since, samples: [], fps: null };
     }
+    rates = next;
     if (confirmForget && !s.devices.some((d) => d.device_id === confirmForget)) confirmForget = null;
     syncPending(s.pending_code);
     S = s;
@@ -646,10 +713,11 @@
   }
 
   function onStats(p) {
-    if (!S?.session) return;
-    samples.push(Number(p.mbps) || 0);
-    if (samples.length > SAMPLES) samples.splice(0, samples.length - SAMPLES);
-    lastFps = p.fps;
+    const r = rates[p.device_id];
+    if (!r) return;
+    r.samples.push(Number(p.mbps) || 0);
+    if (r.samples.length > SAMPLES) r.samples.splice(0, r.samples.length - SAMPLES);
+    r.fps = p.fps;
     updateRate();
   }
 

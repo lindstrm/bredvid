@@ -1,4 +1,4 @@
-package fyi.jocke.bredvid
+package com.ninjakatt.bredvid
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

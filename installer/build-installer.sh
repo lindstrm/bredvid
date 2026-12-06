@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Windows installer: installer/out/Bredvid-Setup-<version>.exe.
+# Builds the Windows installer: installer/out/bredvid-setup-<version>.exe.
 #
 # It does not build Rust. It packs the exes that are already built:
 #   installer/build-installer.sh [--ui bredvid.exe] [--host bredvid-host.exe] [--version X.Y.Z]
@@ -172,7 +172,7 @@ rm -f "$build"/cat-cert*.pem "$build/cat-certs.pem"
 winpath() { local p=$1; printf 'Z:%s' "${p//\//\\}"; }
 out=$here/out
 mkdir -p "$out"
-name=Bredvid-Setup-$version
+name=bredvid-setup-$version
 rm -f "$out/$name.exe"
 
 step "compiling bredvid.iss (Inno Setup $inno_ver under Wine)"
