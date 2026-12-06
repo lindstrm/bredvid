@@ -135,7 +135,8 @@ unsafe fn fill_monitor_modes<M>(
         return STATUS_INVALID_PARAMETER;
     };
     // The newest: a restarted host's monitor for the same client can briefly overlap the
-    // one its predecessor left behind, and the OS asks while creating the new one.
+    // one its predecessor left behind, and the OS asks while creating the new one. Every
+    // live monitor with a serial is one user's (`registry::insert` sees to it).
     let Some(modes) = crate::registry::find_last(|m| m.serial == serial).map(|m| m.modes()) else {
         return STATUS_NOT_FOUND;
     };

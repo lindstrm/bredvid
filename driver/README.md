@@ -103,7 +103,10 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    ADD's 64-bit session key instead, which Bredvid's host derives from the device ID; the slot
    stays the connector index. The mode callbacks find a monitor by that serial (the newest,
    should a restarted host's monitor briefly overlap its predecessor's), and the mode history
-   that lets a monitor return to an earlier size is kept per serial, so per device. The host
+   that lets a monitor return to an earlier size is kept per user and serial, so per device.
+   Since the serial alone picks the monitor and the key is no secret (the driver log shows
+   it), a live serial belongs to one user: an `IOCTL_ADD` whose key matches another user's
+   live monitor is answered busy until that monitor departs. The host
    refuses a driver without the capability bit ("older than this Bredvid; run Bredvid Setup
    again"). See [a device's identity](#a-devices-identity-in-windows).
 7. **Every request is scoped to the Windows user who sent it.** Rubylight scopes every verb to
