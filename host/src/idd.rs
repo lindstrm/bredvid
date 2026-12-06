@@ -46,6 +46,41 @@ const MISMATCH_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 /// Why a session can't get a display when the driver isn't there.
 pub const NO_DRIVER: &str = "Bredvid's display driver isn't installed; run Bredvid Setup again";
 
+/// Why a session ends, or isn't started, while another Windows session is at the PC's screen.
+pub const SWITCHED_USER: &str = "Windows switched to another user; connect again when you're back";
+
+/// Whether this host may show a driver display: only while its own Windows session (`own`)
+/// is the one at the PC's screen (`console`, from `WTSGetActiveConsoleSessionId`, which is
+/// `0xFFFFFFFF` while a session is being attached or detached). A driver display belongs to
+/// the console, so after a fast user switch it shows whoever is at the screen now, and this
+/// host would stream that user's desktop to its device. Locking the PC (Win+L) doesn't
+/// change the console session (the lock screen runs inside it), so it doesn't trip this. An
+/// RDP session is never the console session, so a host in one is refused too; that's fine,
+/// since indirect displays like Bredvid's don't show in RDP sessions anyway.
+pub fn at_console(console: u32, own: u32) -> Result<(), String> {
+    if console == own {
+        Ok(())
+    } else {
+        Err(SWITCHED_USER.into())
+    }
+}
+
+/// [`at_console`] for this process, now. Never fails off Windows (no driver displays there).
+pub fn console_check() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::RemoteDesktop::{
+            ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+        };
+        let mut own = 0u32;
+        unsafe { ProcessIdToSessionId(std::process::id(), &mut own) }
+            .map_err(|e| format!("can't tell which Windows session Bredvid runs in ({e})"))?;
+        at_console(unsafe { WTSGetActiveConsoleSessionId() }, own)
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
 /// The driver's key for a device's monitor: a 64-bit FNV-1a hash of its
 /// device ID, never 0. The same device reconnecting gets the same key, and
 /// the driver replaces a monitor whose key comes again.
@@ -313,6 +348,8 @@ mod win {
             log: &dyn Fn(String),
         ) -> Result<Self, String> {
             check_size(width, height, fps)?;
+            // Not while another user is at the PC's screen: the display would be theirs.
+            console_check()?;
             let path = interface_path()?;
             // No SECURITY_SQOS_PRESENT: the default lets the driver impersonate this user,
             // which it does only to read who is asking (its displays and frame rings are
@@ -679,13 +716,15 @@ mod win {
             (self.ring.width, self.ring.height)
         }
 
-        /// Heartbeat once a second, and the driver's view of the ring.
+        /// Heartbeat once a second, the console guard ([`at_console`]: ends the
+        /// session after a fast user switch), and the driver's view of the ring.
         fn check(&mut self) -> Result<(), String> {
             let now = Instant::now();
             if now - self.last_beat < HEARTBEAT {
                 return Ok(());
             }
             self.last_beat = now;
+            console_check()?;
             self.monitor.heartbeat()?;
             let header = self.ring.header();
             let status = header.status();
@@ -765,6 +804,20 @@ mod tests {
                 .contains("even size")
         );
         assert!(check_size(20000, 1080, 60).is_err());
+    }
+
+    #[test]
+    fn only_the_console_session_streams() {
+        assert!(at_console(1, 1).is_ok());
+        // Fast user switching: another session has the PC's screen now.
+        assert_eq!(at_console(2, 1).unwrap_err(), SWITCHED_USER);
+        // No session at the screen (one is being attached or detached).
+        assert!(at_console(u32::MAX, 1).is_err());
+        // A host in an RDP session: never the console session.
+        assert!(at_console(1, 3).is_err());
+        // Off Windows there's no driver display to guard.
+        #[cfg(not(windows))]
+        assert!(console_check().is_ok());
     }
 
     #[test]

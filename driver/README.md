@@ -254,9 +254,13 @@ uninstaller runs it.
 - Any interactive user may still open the control device and add displays of their own (the
   INF's `IU` grant), but no longer reach another user's displays or frame rings (point 7).
   An IddCx display belongs to the console, though, so after a fast user switch a display the
-  first user's host still keeps alive should show whoever is now at the console, and that
-  host would stream it to its tablet (expected from how IddCx works, not tested). Stopping
-  the frames while the owner's session is not the console session is not done yet.
+  first user's host still keeps alive shows whoever is now at the console. The host guards
+  against streaming that: once a second (with the heartbeat) it compares its own Windows
+  session with `WTSGetActiveConsoleSessionId()` and ends the session when they differ
+  ("Windows switched to another user; connect again when you're back"), and it refuses new
+  sessions with the same words until its session is back at the console. So up to a second
+  of the other user's desktop can still reach the tablet. Locking the PC keeps the session
+  at the console and doesn't trip it. Not yet tried on hardware.
 - The monitor is always called "Bredvid" (one EDID name for every device).
 - If Windows shows the display at another size than the driver offered, the session ends after
   3 s with a message instead of following the new size; HDR on the display ends it too.
