@@ -1,0 +1,63 @@
+{
+  "host": {
+    "name": "JOCKE-PC",
+    "addresses": [
+      "10.0.1.176"
+    ],
+    "port": 7373,
+    "version": "0.1.0"
+  },
+  "server_error": "port 7373 is already in use; is bredvid-host still running? Close it",
+  "driver": {
+    "found": true,
+    "device_name": "\\\\.\\DISPLAY11",
+    "width": 2560,
+    "height": 1600
+  },
+  "displays": [
+    {
+      "index": 1,
+      "name": "LG ULTRAGEAR",
+      "device_name": "\\\\.\\DISPLAY1",
+      "x": 0,
+      "y": 0,
+      "width": 2560,
+      "height": 1440,
+      "primary": true,
+      "is_virtual": false
+    },
+    {
+      "index": 2,
+      "name": "LG ULTRAGEAR",
+      "device_name": "\\\\.\\DISPLAY2",
+      "x": 2560,
+      "y": 0,
+      "width": 2560,
+      "height": 1440,
+      "primary": false,
+      "is_virtual": false
+    },
+    {
+      "index": 3,
+      "name": "",
+      "device_name": "\\\\.\\DISPLAY11",
+      "x": 5120,
+      "y": 0,
+      "width": 2560,
+      "height": 1600,
+      "primary": false,
+      "is_virtual": true
+    }
+  ],
+  "session": null,
+  "last_end": null,
+  "devices": [],
+  "pending_code": null,
+  "settings": {
+    "bitrate_kbps": 20000,
+    "fps": 0,
+    "connect_on_usb": true,
+    "start_with_windows": false
+  },
+  "log_path": "C:\\Users\\jocke\\AppData\\Roaming\\Bredvid\\bredvid.log"
+}

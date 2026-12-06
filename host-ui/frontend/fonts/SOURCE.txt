@@ -1,0 +1,7 @@
+MonaSans-variable.woff2: Mona Sans, variable (width 75–125 %, weight 200–900),
+the Latin subset as served by Google Fonts, unmodified (copied from the design
+mock, mocks/bredvid-host-2026-12-05/src/fonts/).
+
+Copyright 2022 The Mona Sans Project Authors (https://github.com/github/mona-sans).
+Licensed under the SIL Open Font License 1.1: see OFL.txt, fetched from
+https://raw.githubusercontent.com/github/mona-sans/main/OFL.txt

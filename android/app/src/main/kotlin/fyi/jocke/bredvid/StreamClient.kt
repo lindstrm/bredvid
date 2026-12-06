@@ -23,19 +23,42 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * One streaming session: connects to the host, sends HELLO and decodes the
- * H.264 stream onto [surface] until [stop] or an error. Wire format is
- * described in host/src/protocol.rs.
+ * One streaming session: connects to the host, answers its CHALLENGE with a
+ * HELLO (signed with this device's secret for that PC, or carrying a pairing
+ * code) and decodes the H.264 stream onto [surface] until [stop] or an error.
+ * Wire format: host/src/protocol.rs; pairing: plan/pairing.md.
  */
 class StreamClient(
     private val host: String,
     private val port: Int,
     private val surface: Surface,
     private val hello: JSONObject,
+    private val deviceId: String,
+    /** The code the user typed from the PC's screen, if pairing. */
+    private val pairCode: String?,
     private val listener: Listener,
 ) {
     /** Callbacks arrive on background threads. */
     interface Listener {
+        /** The secret this device holds for the PC with [hostId], if any. */
+        fun secretFor(hostId: String): ByteArray?
+
+        /** The PC gave this device a new secret; store it, replacing any old one. */
+        fun onPaired(client: StreamClient, hostId: String, secret: ByteArray)
+
+        /**
+         * The PC wants its pairing code typed in. The session ends right after;
+         * the following [onClosed] has no error.
+         */
+        fun onPairRequired(client: StreamClient, hostName: String, reason: String)
+
+        /**
+         * The PC ended the stream on purpose (Disconnect, or it forgot this
+         * device; [reason] is "disconnected" or "forgotten"). Don't reconnect by
+         * yourself. The session ends right after; the following [onClosed] has no error.
+         */
+        fun onHostClosed(client: StreamClient, reason: String)
+
         fun onStreamStart(client: StreamClient, width: Int, height: Int)
         fun onStats(client: StreamClient, text: String)
 
@@ -74,7 +97,17 @@ class StreamClient(
                 // Generous until the stream starts: a takeover on the PC can take a few seconds.
                 s.soTimeout = HANDSHAKE_TIMEOUT_MS
                 val input = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))
-                val payload = hello.toString().toByteArray()
+                val challenge = readChallenge(input)
+                val hostId = challenge.getString("host_id")
+                val hostName = challenge.optString("host_name").ifEmpty { host }
+                val nonce = Pairing.unhex(challenge.getString("nonce"))
+                    ?: throw IOException("The PC sent a bad challenge")
+                val reply = JSONObject(hello.toString()).put("device_id", deviceId)
+                listener.secretFor(hostId)?.takeIf { it.isNotEmpty() }?.let {
+                    reply.put("auth", Pairing.hex(Pairing.auth(it, nonce, deviceId)))
+                }
+                pairCode?.let { reply.put("pair_code", it) }
+                val payload = reply.toString().toByteArray()
                 s.getOutputStream().apply {
                     write(ByteBuffer.allocate(5 + payload.size).put(HELLO).putInt(payload.size).put(payload).array())
                     flush()
@@ -85,6 +118,17 @@ class StreamClient(
                     val len = input.readInt()
                     if (len !in 0..MAX_MESSAGE) throw IOException("Bad message length $len")
                     when (type) {
+                        PAIRED -> {
+                            val json = JSONObject(String(readFully(input, len), 0, len))
+                            val secret = Pairing.unhex(json.getString("secret"))
+                            if (secret != null && secret.isNotEmpty()) listener.onPaired(this, hostId, secret)
+                        }
+                        PAIR_REQUIRED -> {
+                            // Never forget a stored secret here: anyone can claim to be the PC.
+                            val json = JSONObject(String(readFully(input, len), 0, len))
+                            listener.onPairRequired(this, hostName, json.optString("reason", "unpaired"))
+                            break
+                        }
                         STREAM_START -> {
                             val json = JSONObject(String(readFully(input, len), 0, len))
                             val (w, h) = json.getInt("width") to json.getInt("height")
@@ -102,6 +146,11 @@ class StreamClient(
                             bytes += len
                             reportStats()
                         }
+                        CLOSE -> {
+                            val json = JSONObject(String(readFully(input, len), 0, len))
+                            listener.onHostClosed(this, json.optString("reason", "disconnected"))
+                            break
+                        }
                         ERROR -> throw IOException(String(readFully(input, len), 0, len))
                         else -> readFully(input, len)
                     }
@@ -118,6 +167,26 @@ class StreamClient(
         } finally {
             releaseDecoder()
             listener.onClosed(this, error)
+        }
+    }
+
+    /** The host speaks first: a CHALLENGE (or an ERROR saying why it won't talk). */
+    private fun readChallenge(input: DataInputStream): JSONObject {
+        val type: Int
+        val len: Int
+        try {
+            type = input.readUnsignedByte()
+            len = input.readInt()
+        } catch (_: EOFException) {
+            // A host from before pairing waits for HELLO, then gives up.
+            throw IOException("The PC closed the connection before the handshake; update Bredvid on the PC")
+        }
+        if (len !in 0..MAX_HANDSHAKE_MESSAGE) throw IOException("Bad message length $len")
+        val text = String(readFully(input, len), 0, len)
+        return when (type) {
+            CHALLENGE -> JSONObject(text)
+            ERROR -> throw IOException(text)
+            else -> throw IOException("Unexpected message $type from the PC")
         }
     }
 
@@ -233,9 +302,10 @@ class StreamClient(
     }
 
     companion object {
-        const val PROTO_VERSION = 1
+        const val PROTO_VERSION = 2
         const val DEFAULT_PORT = 7373
         private const val MAX_MESSAGE = 32 shl 20
+        private const val MAX_HANDSHAKE_MESSAGE = 64 shl 10
         private const val HANDSHAKE_TIMEOUT_MS = 10_000
         private const val STALL_TIMEOUT_MS = 3_000
         private const val HELLO: Byte = 1
@@ -243,6 +313,11 @@ class StreamClient(
         private const val CODEC_CONFIG = 3
         private const val FRAME = 4
         private const val ERROR = 5
+        /** Discovery's USB probe reads this too. */
+        const val CHALLENGE = 6
+        private const val PAIRED = 7
+        private const val PAIR_REQUIRED = 8
+        private const val CLOSE = 9
         private const val FLAG_KEY = 1
     }
 }

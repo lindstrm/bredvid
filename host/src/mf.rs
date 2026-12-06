@@ -57,7 +57,7 @@ impl Encoder {
             ) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
-                    println!("  {name}: {e}");
+                    crate::log::say(format!("  {name}: {e}"));
                     unsafe {
                         let _ = activate.ShutdownObject();
                     }
@@ -154,7 +154,7 @@ impl Encoder {
             ];
             for (api, value, what) in settings {
                 if let Err(e) = codec.SetValue(&api, &value) {
-                    println!("  note: {name} ignored the {what} setting ({e})");
+                    crate::log::say(format!("  note: {name} ignored the {what} setting ({e})"));
                 }
             }
 

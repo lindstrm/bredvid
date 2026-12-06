@@ -4,6 +4,7 @@
 use crate::capture::{Capture, Context};
 use crate::flv::Packet;
 use crate::h264;
+use crate::log::say;
 use crate::mf::{Encoder, Event};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,13 +28,25 @@ pub struct Config {
     pub bitrate_kbps: u32,
 }
 
+/// What the pipeline ended up using; reported once capture and encoder run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Started {
+    /// The GPU that captures (and encodes), e.g. "NVIDIA GeForce RTX 4070 SUPER".
+    pub adapter: String,
+    /// The Media Foundation encoder, e.g. "NVIDIA H.264 Encoder MFT".
+    pub encoder: String,
+}
+
+pub type OnStarted = Box<dyn FnOnce(Started) + Send>;
+
 pub struct Session {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Result<(), String>>,
 }
 
 impl Session {
-    pub fn start(config: Config, tx: SyncSender<Packet>) -> Self {
+    /// `on_started` is called from the capture thread once the encoder is open.
+    pub fn start(config: Config, tx: SyncSender<Packet>, on_started: OnStarted) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = thread::spawn(move || unsafe {
@@ -44,7 +57,7 @@ impl Session {
             let result = MFStartup(MF_VERSION, MFSTARTUP_FULL)
                 .ctx("Media Foundation")
                 .and_then(|()| {
-                    let r = run(&config, &tx, &flag);
+                    let r = run(&config, &tx, &flag, on_started);
                     let _ = MFShutdown();
                     r
                 });
@@ -65,9 +78,14 @@ impl Session {
     }
 }
 
-fn run(config: &Config, tx: &SyncSender<Packet>, stop: &AtomicBool) -> Result<(), String> {
+fn run(
+    config: &Config,
+    tx: &SyncSender<Packet>,
+    stop: &AtomicBool,
+    on_started: OnStarted,
+) -> Result<(), String> {
     let mut capture = Capture::new(config.adapter, config.output, config.fps)?;
-    println!("  capturing on {}", capture.adapter_name);
+    say(format!("  capturing on {}", capture.adapter_name));
     let encoder = Encoder::new(
         &capture.device,
         capture.luid,
@@ -76,7 +94,11 @@ fn run(config: &Config, tx: &SyncSender<Packet>, stop: &AtomicBool) -> Result<()
         config.fps,
         config.bitrate_kbps,
     )?;
-    println!("  encoder: {}", encoder.name);
+    say(format!("  encoder: {}", encoder.name));
+    on_started(Started {
+        adapter: capture.adapter_name.clone(),
+        encoder: encoder.name.clone(),
+    });
 
     let interval = Duration::from_secs(1) / config.fps.max(1);
     let start = Instant::now();
@@ -121,7 +143,7 @@ fn run(config: &Config, tx: &SyncSender<Packet>, stop: &AtomicBool) -> Result<()
                         Ok(()) => skipping = false,
                         Err(TrySendError::Full(_)) => {
                             if !skipping {
-                                println!("  network fell behind, skipping to a keyframe");
+                                say("  network fell behind, skipping to a keyframe");
                             }
                             skipping = true;
                             want_key = true;

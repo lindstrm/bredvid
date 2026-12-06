@@ -4,7 +4,11 @@ pub mod display;
 pub mod ffmpeg;
 pub mod flv;
 pub mod h264;
+pub mod identity;
+pub mod log;
+pub mod pairing;
 pub mod protocol;
+pub mod server;
 pub mod usb;
 
 #[cfg(windows)]

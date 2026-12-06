@@ -1,4 +1,6 @@
 host/target/
+host-ui/target/
+host-ui/gen/
 android/.gradle/
 android/.kotlin/
 android/build/

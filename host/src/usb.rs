@@ -2,10 +2,13 @@
 //! stream port over the cable (`adb reverse`) and opens the app on them.
 //! Needs USB debugging on the device and adb on the PC.
 
+use crate::log::say;
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -49,22 +52,30 @@ pub fn parse_devices(out: &str) -> Vec<Device> {
 }
 
 /// Watches for devices in the background for as long as the host runs.
-pub fn watch(port: u16) {
+/// While `enabled` is false adb isn't run at all; devices plugged in when it
+/// turns back on are connected on the next poll.
+pub fn watch(port: u16, enabled: Arc<AtomicBool>) {
     thread::spawn(move || {
         let adb = find_adb();
         let mut ready: HashSet<String> = HashSet::new();
         let mut warned: HashSet<String> = HashSet::new();
         loop {
+            if !enabled.load(Ordering::Relaxed) {
+                ready.clear();
+                warned.clear();
+                thread::sleep(POLL);
+                continue;
+            }
             let list = match run(&adb, &["devices", "-l"]) {
                 Ok(out) => parse_devices(&String::from_utf8_lossy(&out.stdout)),
                 Err(e) if e.kind() == ErrorKind::NotFound => {
-                    println!(
-                        "USB: adb not found, so plugging in a tablet won't connect by itself (winget install Google.PlatformTools)"
+                    say(
+                        "USB: adb not found, so plugging in a tablet won't connect by itself (winget install Google.PlatformTools)",
                     );
                     return;
                 }
                 Err(e) => {
-                    println!("USB: adb failed: {e}");
+                    say(format!("USB: adb failed: {e}"));
                     thread::sleep(POLL * 10);
                     continue;
                 }
@@ -76,13 +87,16 @@ pub fn watch(port: u16) {
             for d in &list {
                 match d.state.as_str() {
                     "device" if ready.insert(d.serial.clone()) => match connect(&adb, d, port) {
-                        Ok(()) => println!("USB: {} plugged in, opening Bredvid on it", d.name()),
-                        Err(e) => println!("USB: {}: {e}", d.name()),
+                        Ok(()) => say(format!(
+                            "USB: {} plugged in, opening Bredvid on it",
+                            d.name()
+                        )),
+                        Err(e) => say(format!("USB: {}: {e}", d.name())),
                     },
-                    "unauthorized" if warned.insert(d.serial.clone()) => println!(
+                    "unauthorized" if warned.insert(d.serial.clone()) => say(format!(
                         "USB: {} is plugged in; allow USB debugging on its screen",
                         d.name()
-                    ),
+                    )),
                     _ => {}
                 }
             }
@@ -117,7 +131,18 @@ fn connect(adb: &PathBuf, d: &Device, port: u16) -> Result<(), String> {
 }
 
 fn run(adb: &PathBuf, args: &[&str]) -> std::io::Result<Output> {
-    Command::new(adb).args(args).output()
+    let mut cmd = Command::new(adb);
+    cmd.args(args);
+    // adb is a console program: started from the tray app (no console of its
+    // own) every poll, Windows would flash a new console window for it each time.
+    // Output is captured, so it never needs one.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.output()
 }
 
 fn text(out: &Output) -> String {

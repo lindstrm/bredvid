@@ -16,14 +16,19 @@ pub struct Announce {
     pub name: String,
     /// TCP port to connect to.
     pub port: u16,
+    /// The host's stable ID (hex), the same as in its CHALLENGE; the app
+    /// uses it to mark PCs it's already paired with.
+    pub id: String,
 }
 
 /// Answers discovery queries on UDP `port` in the background.
-pub fn listen(port: u16) {
+pub fn listen(port: u16, host_id: String) {
     let socket = match UdpSocket::bind(("0.0.0.0", port)) {
         Ok(s) => s,
         Err(e) => {
-            println!("discovery: can't listen on UDP port {port} ({e}); connect by IP instead");
+            crate::log::say(format!(
+                "discovery: can't listen on UDP port {port} ({e}); connect by IP instead"
+            ));
             return;
         }
     };
@@ -31,6 +36,7 @@ pub fn listen(port: u16) {
         proto: PROTO_VERSION,
         name: computer_name(),
         port,
+        id: host_id,
     };
     thread::spawn(move || answer(&socket, &announce));
 }
@@ -46,7 +52,8 @@ pub fn answer(socket: &UdpSocket, announce: &Announce) {
     }
 }
 
-fn computer_name() -> String {
+/// The PC's name as shown on the tablet.
+pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
@@ -72,6 +79,7 @@ mod tests {
                     proto: PROTO_VERSION,
                     name: "DESKTOP-TEST".into(),
                     port: 7373,
+                    id: "00112233445566778899aabbccddeeff".into(),
                 },
             )
         });
@@ -95,7 +103,8 @@ mod tests {
             Announce {
                 proto: PROTO_VERSION,
                 name: "DESKTOP-TEST".into(),
-                port: 7373
+                port: 7373,
+                id: "00112233445566778899aabbccddeeff".into(),
             }
         );
     }

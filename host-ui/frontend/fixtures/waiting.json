@@ -1,0 +1,85 @@
+{
+  "host": {
+    "name": "JOCKE-PC",
+    "addresses": [
+      "10.0.1.176"
+    ],
+    "port": 7373,
+    "version": "0.1.0"
+  },
+  "server_error": null,
+  "driver": {
+    "found": true,
+    "device_name": "\\\\.\\DISPLAY11",
+    "width": 2560,
+    "height": 1600
+  },
+  "displays": [
+    {
+      "index": 1,
+      "name": "LG ULTRAGEAR",
+      "device_name": "\\\\.\\DISPLAY1",
+      "x": 0,
+      "y": 0,
+      "width": 2560,
+      "height": 1440,
+      "primary": true,
+      "is_virtual": false
+    },
+    {
+      "index": 2,
+      "name": "LG ULTRAGEAR",
+      "device_name": "\\\\.\\DISPLAY2",
+      "x": 2560,
+      "y": 0,
+      "width": 2560,
+      "height": 1440,
+      "primary": false,
+      "is_virtual": false
+    },
+    {
+      "index": 3,
+      "name": "",
+      "device_name": "\\\\.\\DISPLAY11",
+      "x": 5120,
+      "y": 0,
+      "width": 2560,
+      "height": 1600,
+      "primary": false,
+      "is_virtual": true
+    }
+  ],
+  "session": null,
+  "last_end": {
+    "device": "Galaxy Tab S6",
+    "device_id": "3f2b9c1e-7d4a-4e8b-9a6f-0c1d2e3f4a5b",
+    "reason": "left",
+    "error": null,
+    "started": true,
+    "at": 1796521800
+  },
+  "devices": [
+    {
+      "device_id": "3f2b9c1e-7d4a-4e8b-9a6f-0c1d2e3f4a5b",
+      "name": "Galaxy Tab S6",
+      "paired_at": 1796515741,
+      "last_seen": 1796521800,
+      "connected": false
+    },
+    {
+      "device_id": "9b6e2d47-1c3a-4f0e-8d5b-7a2c9e1f6b30",
+      "name": "Pixel 10 Pro",
+      "paired_at": 1796516900,
+      "last_seen": 1796517200,
+      "connected": false
+    }
+  ],
+  "pending_code": null,
+  "settings": {
+    "bitrate_kbps": 20000,
+    "fps": 0,
+    "connect_on_usb": true,
+    "start_with_windows": false
+  },
+  "log_path": "C:\\Users\\jocke\\AppData\\Roaming\\Bredvid\\bredvid.log"
+}

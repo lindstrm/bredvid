@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bredvid</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <!-- Scripts stay in files: the CSP is script-src 'self'. Outside the app,
+       index.html?fixture=<name> renders fixtures/<name>.json through fake.js
+       (serve frontend/ over HTTP); see app.js for the other URL switches. -->
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="head">
+      <p class="mark">bredvid</p>
+      <p class="addr" id="addr" title="What a device connects to"></p>
+    </header>
+
+    <section class="desk" id="desk" aria-label="Your displays, as Windows arranges them"></section>
+
+    <section class="now band" id="band" aria-label="Pairing" hidden></section>
+    <section class="now s-wait" id="now" aria-label="Status">
+      <h1><i class="dot"></i><span>Starting…</span></h1>
+    </section>
+
+    <div class="lower">
+      <section aria-labelledby="h-devices">
+        <h2 id="h-devices">Devices</h2>
+        <div id="devices"></div>
+        <p class="err" id="dev-err" role="alert" hidden></p>
+        <p class="tip">To add a device, plug it in over USB, or open Bredvid on it on the same Wi-Fi and type the code shown here.</p>
+      </section>
+
+      <section aria-labelledby="h-settings" id="settings">
+        <h2 id="h-settings">Settings</h2>
+        <div class="row">
+          <label for="bitrate">Picture quality</label>
+          <span class="val"><output id="bitrate-out" for="bitrate">20 Mbit/s</output><input id="bitrate" type="range" min="5" max="50" step="1" value="20" aria-describedby="set-note"></span>
+        </div>
+        <div class="row">
+          <label for="fps">Frame rate</label>
+          <span class="sel"><select id="fps" aria-describedby="set-note">
+            <option value="0">Match the device</option>
+            <option value="30">30 fps</option>
+            <option value="60">60 fps</option>
+            <option value="120">120 fps</option>
+          </select></span>
+        </div>
+        <div class="row">
+          <label for="usb">Connect when a device is plugged in over USB</label>
+          <input class="tg" id="usb" type="checkbox" role="switch" checked>
+        </div>
+        <div class="row">
+          <label for="login">Start with Windows</label>
+          <input class="tg" id="login" type="checkbox" role="switch">
+        </div>
+        <p class="note" id="set-note">Picture quality and frame rate apply from the next connection.</p>
+        <p class="err" id="set-err" role="alert" hidden></p>
+      </section>
+    </div>
+
+    <footer class="foot" id="foot"></footer>
+  </div>
+</body>
+</html>

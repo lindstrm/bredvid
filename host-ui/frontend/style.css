@@ -1,0 +1,175 @@
+/* Bredvid's window, from the approved mock (mocks/bredvid-host-2026-12-05).
+   One colour: mint means "a device is showing this picture" and nothing else.
+   Amber and red only appear when something is wrong. Mona Sans, one variable
+   family: width 125 for the wordmark, display numbers and the pairing code,
+   112 for the status sentence, 100 for text. */
+
+@font-face {
+  font-family: "Mona Sans";
+  font-style: normal;
+  font-weight: 200 900;
+  font-stretch: 75% 125%;
+  font-display: block;
+  src: url("fonts/MonaSans-variable.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: dark;
+  --font: "Mona Sans", system-ui, sans-serif;
+  --accent: oklch(0.86 0.17 165);
+  --on-accent: oklch(0.23 0.045 165);
+  --win: oklch(0.205 0.01 255);
+  --ink: oklch(0.96 0.004 255);
+  --muted: oklch(0.71 0.012 255);
+  --faint: oklch(0.56 0.012 255);
+  --line: oklch(0.31 0.012 255);
+  --accent-ink: oklch(0.86 0.17 165);
+  --warn: oklch(0.83 0.15 80);
+  --fail: oklch(0.73 0.18 25);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --win: oklch(0.985 0.002 255);
+    --ink: oklch(0.21 0.012 255);
+    --muted: oklch(0.44 0.012 255);
+    --faint: oklch(0.58 0.01 255);
+    --line: oklch(0.86 0.006 255);
+    --accent-ink: oklch(0.45 0.11 165);
+    --warn: oklch(0.52 0.13 65);
+    --fail: oklch(0.52 0.2 25);
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+html { overflow-x: hidden; }
+body {
+  background: var(--win); color: var(--ink);
+  font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased;
+  user-select: none; cursor: default;
+}
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.nw { white-space: nowrap; }
+p { margin: 0; }
+
+.app { display: flex; flex-direction: column; min-height: 100vh; padding: 0 32px; }
+
+/* ---- header ---- */
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 24px; padding-top: 18px; flex: none; }
+.mark { margin: 0; font-size: 21px; line-height: 1.3; font-weight: 700; font-stretch: 125%; letter-spacing: -0.01em; }
+.addr { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; user-select: text; }
+.addr b { color: var(--ink); font-weight: 550; }
+
+/* ---- the desk: every display to scale, read-only ---- */
+.desk { position: relative; flex: 1 1 auto; min-height: 172px; border-bottom: 1px solid var(--line); overflow: hidden; }
+.d {
+  position: absolute; border: 1px solid var(--faint); border-radius: 3px;
+  padding: 8px 10px; display: flex; flex-direction: column; justify-content: space-between;
+  color: var(--muted); font-size: 12.5px; line-height: 1.3; white-space: nowrap;
+}
+.d .n { font-size: 34px; line-height: .9; font-weight: 300; font-stretch: 125%; }
+.d .lbl { display: block; min-width: 0; }
+.d .lbl > span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.d .nm { color: var(--ink); font-weight: 550; }
+.d .dn2, .d.split .dn1 { display: none; }
+.d.split .dn2 { display: inline; }
+.d.small { padding: 5px 7px; }
+.d.small .n { font-size: 22px; }
+.d.tiny .lbl { display: none; }
+.d.v { border-radius: 10px; }
+.d.v.lit { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.d.v.lit .nm { color: var(--on-accent); font-weight: 650; }
+.d.v.off { border-style: dashed; }
+.d.v.gone { border: 1px dashed var(--warn); color: var(--warn); }
+.d.v.gone .nm { color: var(--warn); }
+.d .ghost { position: absolute; left: -1px; right: -1px; top: -1px; border: 1px dashed var(--warn); border-radius: 10px; pointer-events: none; }
+.d .ghost.up { top: auto; bottom: -1px; }
+.where { position: absolute; right: 0; bottom: 14px; width: 216px; font-size: 12.5px; color: var(--faint); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.where span { color: var(--muted); }
+.where .link { font-size: 12.5px; color: var(--muted); text-align: left; }
+@media (max-width: 959px) { .where { width: 156px; } }
+
+/* ---- what is happening now, and the one thing to do about it ---- */
+.now {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 32px; row-gap: 8px;
+  align-items: center; align-content: center; min-height: 122px; padding: 16px 0;
+  border-bottom: 1px solid var(--line); flex: none;
+}
+.now h1 {
+  grid-column: 1; grid-row: 1; margin: 0; display: flex; align-items: center; gap: 12px;
+  font-size: clamp(22px, 2.7vw, 27px); line-height: 1.15; font-weight: 560; font-stretch: 112%; letter-spacing: -0.012em;
+}
+.now .a1 { grid-column: 2; grid-row: 1; justify-self: end; }
+.now .a2 { grid-column: 2; grid-row: 2; justify-self: end; }
+.now .facts { grid-column: 1; grid-row: 2; padding-left: 22px; color: var(--muted); font-size: 13.5px; user-select: text; }
+.now .more { grid-column: 1 / -1; grid-row: 3; padding-left: 22px; color: var(--faint); font-size: 12.5px; user-select: text; }
+.now .err { grid-column: 1 / -1; grid-row: 4; padding-left: 22px; }
+.dot { width: 10px; height: 10px; border-radius: 2px; background: var(--accent); flex: none; display: inline-block; }
+.s-wait .dot { background: none; border: 1.5px dashed var(--muted); }
+.s-warn .dot { background: var(--warn); }
+.s-ask .dot { background: var(--ink); }
+.s-warn .facts { color: var(--warn); }
+.acts { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--faint); }
+.rate { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+.rate b { color: var(--ink); font-weight: 550; min-width: 8.5ch; text-align: right; }
+.rate b.none { color: var(--faint); font-weight: 400; }
+.rate svg { width: 190px; height: 30px; display: block; color: var(--accent-ink); }
+
+/* The pairing code: big, wide, grouped in threes. (No tabular-nums anywhere:
+   Mona Sans' tabular figures have a slashed zero.) */
+.code { font-size: 40px; line-height: 1; font-weight: 600; font-stretch: 125%; letter-spacing: .06em; white-space: nowrap; user-select: text; }
+.code .gap { display: inline-block; width: .32em; }
+.left { font-size: 12.5px; color: var(--muted); }
+.band { min-height: 0; }
+
+.btn { height: 32px; padding: 0 14px; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; font-size: 13px; font-weight: 520; white-space: nowrap; color: var(--ink); }
+.btn:hover { border-color: var(--muted); }
+.btn.pri { background: var(--ink); border-color: var(--ink); color: var(--win); }
+.btn.sm { height: 26px; padding: 0 10px; font-size: 12.5px; }
+.btn:disabled, .link:disabled { opacity: .55; cursor: default; }
+.link { background: none; border: 0; padding: 0; cursor: pointer; color: var(--ink); text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; font-size: 13px; }
+.link.quiet { color: var(--muted); }
+.err { color: var(--fail); font-size: 12.5px; user-select: text; }
+
+/* ---- devices and settings ---- */
+.lower { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1fr); column-gap: 56px; padding: 18px 0 12px; flex: none; }
+h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.dev { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 36px; }
+.dev .nm { font-weight: 550; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev .side { display: flex; align-items: center; gap: 14px; flex: none; font-size: 13px; color: var(--muted); }
+.dev .st.live { color: var(--accent-ink); }
+.dev .ask { color: var(--ink); }
+.empty { color: var(--muted); font-size: 13px; min-height: 36px; display: flex; align-items: center; }
+.tip { margin-top: 8px; font-size: 12.5px; color: var(--faint); max-width: 36em; }
+#dev-err { margin-top: 6px; }
+
+.row { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 36px; }
+.row .val { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+.row .val output { min-width: 7ch; text-align: right; }
+.tg { appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; border: 1px solid var(--faint); background: none; position: relative; cursor: pointer; transition: background .15s; flex: none; }
+.tg::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: transform .15s; }
+.tg:checked { background: var(--accent); border-color: var(--accent); }
+.tg:checked::after { transform: translateX(14px); background: var(--on-accent); }
+input[type=range] { appearance: none; width: 150px; height: 20px; margin: 0; background: none; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--faint); }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -6px; border-radius: 50%; background: var(--ink); }
+.sel { position: relative; }
+.sel select { appearance: none; height: 30px; padding: 0 30px 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--win); font-size: 13px; cursor: pointer; }
+.sel::after { content: ""; position: absolute; right: 12px; top: 11px; width: 6px; height: 6px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none; }
+.note { margin-top: 4px; font-size: 12.5px; color: var(--faint); }
+#set-err { margin-top: 4px; }
+
+/* ---- footer ---- */
+.foot { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 40px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); flex: none; }
+.foot .dot { width: 7px; height: 7px; margin-right: 8px; background: var(--faint); }
+.foot .bad { color: var(--warn); }
+.foot .bad .dot { background: var(--warn); }
+.foot .r { display: flex; align-items: center; gap: 20px; white-space: nowrap; }
+.foot .link { font-size: 12.5px; color: var(--muted); }
+.foot .drv { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) { .tg, .tg::after { transition: none; } }

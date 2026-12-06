@@ -6,4 +6,13 @@
     <string name="pcs_searching">Looking for PCs on this network…</string>
     <string name="pcs_found">PCs on this network</string>
     <string name="pc_entry">%1$s  ·  %2$s</string>
+    <string name="pc_entry_paired">%1$s  ·  %2$s  ·  paired</string>
+    <string name="pair_title">Pair with %1$s</string>
+    <string name="pair_message">Enter the code shown on the PC</string>
+    <string name="pair_code_hint">6-digit code</string>
+    <string name="pair_wrong_code">That code was wrong. Check the code on the PC and try again.</string>
+    <string name="pair_expired">That code expired. Enter the new code shown on the PC.</string>
+    <string name="pair_busy">Another device is pairing with this PC. Try again in a couple of minutes.</string>
+    <string name="closed_by_pc">Disconnected from the PC</string>
+    <string name="pair_locked">Too many wrong codes. Try again once the code on the PC has expired (within two minutes).</string>
 </resources>

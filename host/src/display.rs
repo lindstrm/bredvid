@@ -1,10 +1,12 @@
-//! Finding the display to capture.
+//! Finding the display to capture, and the desk layout for the tray app.
 //!
 //! On Windows every DXGI output is listed with the monitor's hardware ID. The
 //! Virtual Display Driver's monitors report `MTT1337`, which is how the host
 //! finds the tablet's screen without being told.
 
-#[derive(Debug, Clone)]
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Output {
     pub adapter: u32,
     pub output: u32,
@@ -13,8 +15,16 @@ pub struct Output {
     pub device_name: String,
     /// e.g. `MONITOR\MTT1337\{...}\0001`
     pub monitor_id: String,
+    /// The monitor's own name from its EDID ("LG ULTRAGEAR"), as Windows
+    /// display settings shows it; empty if Windows has none.
+    pub name: String,
+    /// Top-left corner on the Windows desktop; the primary display is at 0,0
+    /// and the others are placed around it (so x and y can be negative).
+    pub x: i32,
+    pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub primary: bool,
 }
 
 impl Output {
@@ -24,16 +34,18 @@ impl Output {
 }
 
 #[cfg(windows)]
+fn wide(s: &[u16]) -> String {
+    let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+    String::from_utf16_lossy(&s[..end])
+}
+
+#[cfg(windows)]
 pub fn outputs() -> Result<Vec<Output>, String> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
     use windows::core::PCWSTR;
 
-    fn wide(s: &[u16]) -> String {
-        let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
-        String::from_utf16_lossy(&s[..end])
-    }
-
+    let names = friendly_names();
     let mut list = Vec::new();
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().map_err(|e| format!("DXGI: {e}"))?;
@@ -58,15 +70,25 @@ pub fn outputs() -> Result<Vec<Output>, String> {
                         } else {
                             String::new()
                         };
+                    let device_name = wide(&desc.DeviceName);
                     let r = desc.DesktopCoordinates;
                     list.push(Output {
                         adapter: a,
                         output: o,
                         adapter_name: adapter_name.clone(),
-                        device_name: wide(&desc.DeviceName),
+                        name: names
+                            .iter()
+                            .find(|(gdi, _)| gdi.eq_ignore_ascii_case(&device_name))
+                            .map(|(_, n)| n.clone())
+                            .unwrap_or_default(),
+                        device_name,
                         monitor_id,
+                        x: r.left,
+                        y: r.top,
                         width: (r.right - r.left) as u32,
                         height: (r.bottom - r.top) as u32,
+                        // Windows keeps the primary display's corner at 0,0.
+                        primary: r.left == 0 && r.top == 0,
                     });
                 }
                 o += 1;
@@ -75,6 +97,66 @@ pub fn outputs() -> Result<Vec<Output>, String> {
         }
     }
     Ok(list)
+}
+
+/// `(\\.\DISPLAYn, monitor name)` for every active display, from the
+/// display configuration API; empty if it fails.
+#[cfg(windows)]
+fn friendly_names() -> Vec<(String, String)> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+        QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    };
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+
+    let mut names = Vec::new();
+    unsafe {
+        let (mut n_paths, mut n_modes) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes)
+            != ERROR_SUCCESS
+        {
+            return names;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut n_paths,
+            paths.as_mut_ptr(),
+            &mut n_modes,
+            modes.as_mut_ptr(),
+            None,
+        ) != ERROR_SUCCESS
+        {
+            return names;
+        }
+        paths.truncate(n_paths as usize);
+        for path in &paths {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            source.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+            source.header.adapterId = path.sourceInfo.adapterId;
+            source.header.id = path.sourceInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut source.header) != 0 {
+                continue;
+            }
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            target.header.size = size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+            target.header.adapterId = path.targetInfo.adapterId;
+            target.header.id = path.targetInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut target.header) != 0 {
+                continue;
+            }
+            let name = wide(&target.monitorFriendlyDeviceName);
+            if !name.is_empty() {
+                names.push((wide(&source.viewGdiDeviceName), name));
+            }
+        }
+    }
+    names
 }
 
 #[cfg(not(windows))]

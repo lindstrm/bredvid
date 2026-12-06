@@ -3,15 +3,18 @@ package fyi.jocke.bredvid
 import android.os.SystemClock
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.DataInputStream
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.net.SocketTimeoutException
 
-/** A PC that answered the discovery broadcast. */
-data class FoundPc(val name: String, val address: String, val port: Int) {
+/** A PC that answered the discovery broadcast. [id] is its host ID (the key for its secret). */
+data class FoundPc(val name: String, val address: String, val port: Int, val id: String) {
     val target get() = "$address:$port"
 }
 
@@ -49,12 +52,38 @@ object Discovery {
                     if (json.optInt("proto") != StreamClient.PROTO_VERSION) continue
                     val name = json.optString("name", address)
                     // A PC on both Ethernet and Wi-Fi answers twice; keep the first (fastest) answer.
-                    found.putIfAbsent(name, FoundPc(name, address, json.optInt("port", port)))
+                    found.putIfAbsent(name, FoundPc(name, address, json.optInt("port", port), json.optString("id")))
                 } catch (_: JSONException) {
                 }
             }
         }
         return found.values.toList()
+    }
+
+    /**
+     * The PC on the other end of the USB cable, if there is one: the PC's
+     * `adb reverse` makes this device's localhost:[port] lead to it. Reads the
+     * CHALLENGE the host sends on connect, then hangs up. Null when nothing
+     * answers there (no cable, no adb reverse, or no host running).
+     */
+    fun probeUsb(port: Int = StreamClient.DEFAULT_PORT, timeoutMs: Int = 500): FoundPc? {
+        try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), timeoutMs)
+                s.soTimeout = timeoutMs
+                val input = DataInputStream(s.getInputStream())
+                if (input.readUnsignedByte() != StreamClient.CHALLENGE) return null
+                val len = input.readInt()
+                if (len !in 1..4096) return null
+                val payload = ByteArray(len).also { input.readFully(it) }
+                val json = JSONObject(String(payload))
+                return FoundPc(json.optString("host_name", "PC"), "127.0.0.1", port, json.optString("host_id"))
+            }
+        } catch (_: IOException) {
+            return null
+        } catch (_: JSONException) {
+            return null
+        }
     }
 
     /** 255.255.255.255 plus each network's own broadcast address; some devices only send on the latter. */

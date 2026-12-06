@@ -9,8 +9,9 @@ Virtual Display Driver ──> bredvid-host (Desktop Duplication + the GPU's H.2
 ```
 
 - `host/`: Rust, no ffmpeg. Finds the virtual monitor, captures it with Desktop Duplication, converts and encodes it on the GPU (Media Foundation), and streams H.264 to one client at a time (a new connection takes over).
+- `host-ui/`: Bredvid for Windows, the tray app (`bredvid.exe`, Tauri 2) around the host library.
 - `android/`: Kotlin, no dependencies. Decodes the stream full-screen with low-latency MediaCodec.
-- Wire protocol: [`host/src/protocol.rs`](host/src/protocol.rs).
+- Wire protocol: [`host/src/protocol.rs`](host/src/protocol.rs); pairing rules: [`host/src/pairing.rs`](host/src/pairing.rs).
 
 ## Windows host
 
@@ -32,6 +33,21 @@ Virtual Display Driver ──> bredvid-host (Desktop Duplication + the GPU's H.2
 
    For Wi-Fi, allow it through the firewall when Windows asks. `--help` lists the options (port, encoder, bitrate, fps, display). `--encoder nvenc` or `--encoder x264` use the older ffmpeg pipeline instead, which needs ffmpeg on the PATH.
 
+## Bredvid for Windows (tray app)
+
+`bredvid.exe` (in `host-ui/`) is the same host with a window and a tray icon instead of a console. `bredvid-host.exe` (in `host/`) stays the console program with the flags above; both use port 7373, so run one at a time (the tray app keeps retrying and says so in its window while the port is taken).
+
+- It lives in the tray: closing the window hides it; **Quit** is in the tray menu, along with the current status and **Disconnect**. Left-click the icon to open the window. A second launch just opens the running one.
+- When a device on the network asks to pair, the window pops up with the code.
+- **Disconnect** (or forgetting the device that's streaming) tells the tablet, which goes back to its start screen instead of reconnecting.
+- Settings (bitrate, frame rate, connect on USB, start with Windows) are saved in `%APPDATA%\Bredvid\settings.json`, next to `pairing.json`. Start with Windows launches it hidden in the tray (`bredvid.exe --minimized`).
+- Its log is `%APPDATA%\Bredvid\bredvid.log` (the previous run's is `bredvid.old.log`): the lines `bredvid-host` would print.
+- The window shows your displays as Windows arranges them, with the one the tablet shows lit and where it sits ("Now: right of display 2"; move it in Windows' display settings), one line on what's happening with the one thing to do about it (Disconnect, open display settings when the sizes don't match, get the Virtual Display Driver), the live bitrate, the paired devices with **Forget**, and the settings. It follows Windows' light or dark mode.
+- Needs Windows 10 or later with the WebView2 runtime (built into Windows 11 and current Windows 10).
+- The window's font is [Mona Sans](https://github.com/github/mona-sans) (SIL Open Font License 1.1, `host-ui/frontend/fonts/OFL.txt`).
+
+Building it (cross-compiled from Linux with llvm-mingw; one exe that needs only system DLLs): `host-ui/build-windows.sh`. Details: `plan/host-ui.md`.
+
 ## Android app
 
 ```powershell
@@ -41,9 +57,19 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 - **USB:** turn on USB debugging on the tablet and have adb on the PC (`winget install Google.PlatformTools`). With the host running, plugging the tablet in opens Bredvid and connects over the cable on its own; the first time, allow USB debugging for the PC on the tablet's screen. If the tablet was streaming over Wi-Fi, it switches to USB. (By hand: `adb reverse tcp:7373 tcp:7373`, then connect to `127.0.0.1`.)
-- **Wi-Fi:** with the host running on a PC in the same network, the app lists that PC and connects to it on launch if it's the only one. You can also type the PC's IP address.
+- **Wi-Fi:** with the host running on a PC in the same network, the app lists that PC and connects to it on launch if it's the only one. You can also type the PC's IP address. The first time, the PC asks for pairing (see below).
 
 Tap the picture to show fps, bitrate and decode time. The host only sends frames when the screen changes, so fps drops when nothing moves. Back disconnects.
+
+## Pairing
+
+The PC only streams to devices it has paired with, so nobody else on the network can watch your screen.
+
+- **USB pairs by itself.** The first time the tablet connects over the cable, the PC gives it a key. From then on it can connect over Wi-Fi too, with no code.
+- **Over Wi-Fi, the first time,** the tablet asks for a code and the host prints one, for example `Galaxy Tab S6 wants to pair: enter 482913 on it (valid for 2 minutes)`. Type it on the tablet. Only one code is valid at a time, and after 5 wrong tries the PC refuses every code until that one expires.
+- **Unpair:** in the tray app, forget the device in its window. With the console host: close it, delete `pairing.json`, and start it again; that unpairs every device. The file is in `%APPDATA%\Bredvid\` on Windows and `~/.config/bredvid/` on Linux; the host prints its path when it starts.
+
+Pairing decides who may connect; it doesn't encrypt the video. Use Bredvid on networks you trust.
 
 ## Testing without a tablet or VDD
 
@@ -53,4 +79,11 @@ The test pattern still uses ffmpeg (`testsrc2`), so it needs ffmpeg on the PATH.
 cd host
 cargo run -- --test        # streams a test pattern instead of the desktop; works on any OS
 cargo run --example probe -- 127.0.0.1:7373 2560x1600 300 out.h264   # a client that saves the stream
+```
+
+From `127.0.0.1` the probe counts as a USB device and pairs by itself. To try Wi-Fi pairing, connect to the PC's LAN address and keep the key in a file:
+
+```powershell
+cargo run --example probe -- 192.168.1.10:7373 1280x800 120 out.h264 --device test --secret-file test.key               # the host prints a code
+cargo run --example probe -- 192.168.1.10:7373 1280x800 120 out.h264 --device test --secret-file test.key --code 482913 # pairs, then streams
 ```
