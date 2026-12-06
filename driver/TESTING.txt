@@ -1,23 +1,20 @@
-Bredvid display driver: test on Windows
-=======================================
+Bredvid display driver: installing and testing it by hand
+=========================================================
 
-What this tests: whether F1 TV in Edge (PlayReady DRM video), which is black on
-the tablet today, shows up when Bredvid takes the picture from its own display
-driver instead of Desktop Duplication. Nothing here touches the Virtual Display
-Driver or the installed Bredvid; it can all be removed again (step 9).
+Bredvid Setup installs this driver by itself; this is for trying a driver
+package from GitHub Actions without Setup, or for finding out why Setup could
+not install it. Every Bredvid session streams a display this driver makes,
+so with it removed Bredvid has nothing to show.
 
 Needs Windows 11 23H2 or later, Smart App Control off, not S mode.
 
 
 1. Download
 
-   GitHub -> lindstrm/bredvid -> Actions -> "driver" -> the newest run on the
-   display-driver branch -> Artifacts -> bredvid-display-<sha>. Unzip it to
-   a folder, for example C:\bredvid-display. It holds bredvid_display.inf/.dll/
-   .cat, install-local.ps1, nefconc.exe and this file.
-
-   You also need bredvid-host.exe built from the display-driver branch (Cody
-   sends it with this test). Put it in the same folder.
+   GitHub -> lindstrm/bredvid -> Actions -> "driver" -> a run on the branch
+   you want -> Artifacts -> bredvid-display-<sha>. Unzip it to a folder, for
+   example C:\bredvid-display. It holds bredvid_display.inf/.dll/.cat,
+   install-local.ps1, nefconc.exe and this file.
 
 
 2. Install the driver (elevated PowerShell)
@@ -32,7 +29,8 @@ Needs Windows 11 23H2 or later, Smart App Control off, not S mode.
    It makes a one-off certificate, signs the driver with it, trusts it, deletes
    its private key, and installs the driver. It ends by printing the device
    with "Status : OK". No restart, no test mode, Secure Boot stays on. If it
-   prints RESTART_REQUIRED, restart once.
+   prints RESTART_REQUIRED, restart once. Installing over an earlier package
+   replaces it and the certificate it trusted.
 
 
 3. Check it
@@ -44,79 +42,56 @@ Needs Windows 11 23H2 or later, Smart App Control off, not S mode.
    the driver adds one only while a device is connected.
 
 
-4. Stop the other Bredvid
+4. Connect a device
 
-   Quit the Bredvid tray app (tray icon -> Quit) and close any other
-   bredvid-host window; they use port 7373. In a normal PowerShell:
+   Start Bredvid (the tray app) or, in a normal PowerShell (NOT as
+   administrator), bredvid-host.exe. Plug in the tablet (or open the app over
+   Wi-Fi). bredvid-host prints lines like:
 
-     Get-Process bredvid* | Stop-Process
-
-
-5. Run the host with the driver (normal PowerShell, NOT as administrator)
-
-     cd C:\bredvid-display
-     .\bredvid-host.exe --capture idd
-
-
-6. Connect the Tab
-
-   Plug in USB (or open the app over Wi-Fi). The console should print lines
-   like:
-
-     Bredvid display driver: display 1 (target ...) at 2560x1600, 60 Hz; waiting for Windows to show it
+     Bredvid display driver: display 3 (target 259) at 2560x1600, 60 Hz; waiting for Windows to show it
      streaming 2560x1600 at 60 fps with native
      capturing on NVIDIA GeForce RTX 4070 SUPER
      encoder: NVIDIA H.264 Encoder MFT
 
-   Windows gets a new display called "Bredvid" (Settings -> System ->
-   Display); the Tab shows it. The pointer should be visible on the Tab when
-   you move it onto that display. The old VDD display stays but nothing uses
-   it in this mode.
+   Windows gets a display called "Bredvid" (Settings -> System -> Display) at
+   the device's resolution; the tablet shows it. Move it where you want it:
+   the next time that device connects, Windows puts it there again. When the
+   device disconnects, the display goes away.
 
 
-7. The actual test
+5. If something fails, send back
 
-   Open Edge, move it onto the Bredvid display (drag it, or Win+Shift+Arrow),
-   and play something on F1 TV.
-
-   - Video visible on the Tab: the driver path works for DRM. Tell Cody.
-   - Video black on the Tab (but fine on a monitor): Windows wants output
-     protection from the display; the driver needs the OPM callbacks next.
-     Tell Cody, with a photo if you can.
-
-   Also worth a line: does the pointer show, does it feel as smooth as today.
-
-
-8. If something fails, send back
-
-   a) The whole console output of bredvid-host.exe.
+   a) The whole console output of bredvid-host.exe (or the tray app's log:
+      Open log in its window, %APPDATA%\Bredvid\bredvid.log).
    b) The output of:
         pnputil /enum-devices /deviceid "Root\BredvidDisplay" /drivers
    c) The driver framework and code integrity logs. Turn the first on, restart
       the device, try again, then export both (elevated PowerShell):
         wevtutil sl Microsoft-Windows-DriverFrameworks-UserMode/Operational /e:true
         pnputil /restart-device /deviceid "Root\BredvidDisplay"
-        (try step 5-6 again)
+        (connect the device again)
         wevtutil epl Microsoft-Windows-DriverFrameworks-UserMode/Operational $env:USERPROFILE\Desktop\umdf.evtx
         wevtutil epl Microsoft-Windows-CodeIntegrity/Operational $env:USERPROFILE\Desktop\codeintegrity.evtx
    d) The driver's own log. Turn it on, restart the device, try again:
         setx /M BVDD_DEBUG_LOG 1
         pnputil /restart-device /deviceid "Root\BredvidDisplay"
-        (try step 5-6 again)
+        (connect the device again)
       The log is
         C:\Windows\ServiceProfiles\LocalService\AppData\Local\Temp\bvdd-driver.log
       (copy it to the Desktop from the elevated PowerShell). Turn it off again
       afterwards:
         reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v BVDD_DEBUG_LOG /f
-   e) If install-local.ps1 itself failed: its whole output.
+   e) If install-local.ps1 itself failed: its whole output. After a Setup run,
+      the same output is in Setup's log (%TEMP%\Setup Log <date> #<n>.txt,
+      the lines starting with "driver:").
 
 
-9. Uninstall (elevated PowerShell)
+6. Uninstall (elevated PowerShell)
 
      cd C:\bredvid-display
      Set-ExecutionPolicy -Scope Process Bypass
      .\install-local.ps1 -Uninstall
 
    That removes the device, the driver package and the certificate the
-   install trusted. If it prints RESTART_REQUIRED, restart once. Then start
-   the Bredvid tray app again as usual.
+   install trusted. If it prints RESTART_REQUIRED, restart once. Uninstalling
+   Bredvid does the same.
