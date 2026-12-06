@@ -11,16 +11,14 @@ innosetup       a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
 # Portable Wine 11.23 (Kron4ek build, amd64 + wow64) to run ISCC.exe on Linux.
 wine            9f5cda8a0f5f8ca0e08337fd133952ae49f0eddf9f63a6879ccec47cdfcc294d  https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/wine-11.23-amd64-wow64.tar.xz
 #
-# Bredvid's display driver: the artifact of a GitHub Actions run of
-# .github/workflows/driver.yml (lindstrm/bredvid), downloaded with `gh run download`.
-#   driver-run   <run ID>  <artifact name>
-#   driver-file  <sha256>  <file>
-# Artifacts expire after 90 days. Pin a newer run with
-# `installer/build-installer.sh --pin-driver <run ID>`, which rewrites these lines.
+# Bredvid's display driver: the unsigned package a green run of
+# .github/workflows/driver.yml built, zipped flat (bredvid_display.inf/.dll/.cat,
+# install-local.ps1, nefconc.exe, and the package's NOTICE and licenses) and published
+# as the asset of a GitHub pre-release, driver-<commit>, so it downloads without gh and
+# outlives the run's artifact. A pre-release, so releases/latest (the web page's
+# download buttons) never points at it. This one: run 47674733737, commit 7be1920.
+# For a newer driver: gh run download <run> -R lindstrm/bredvid, zip those files into
+# bredvid-display-<commit>.zip, gh release create driver-<commit> <zip> --prerelease
+# --target <commit>, then put the asset's sha256 and URL here.
 # nefconc.exe is NefCon v1.21.1 (MIT); the workflow checks its zip's sha256.
-driver-run       47671641911  bredvid-display-fd83b37
-driver-file      e2644992ab5409c6f041abf61f7908acbebf4a13ef1f640f30cb472e2fede711  bredvid_display.inf
-driver-file      c462ffdfe3d900b98a1abd828744607f468b6c0f995bc6c2a4047d2fa41eb440  bredvid_display.dll
-driver-file      4b175211c777d7e93f97dab370f14f07110eb5b81aa06c4db23ca9622450a547  bredvid_display.cat
-driver-file      3589068a67b6a4d24cd60b172dcc7238b2e3daf7cf6969782bd8198b47da310c  install-local.ps1
-driver-file      6aae68269fc7bf3c2ec7b932b7d36248200e1f421513d6770e5f85debc89588a  nefconc.exe
+driver          464f5a7343b98279c2815d9681c3896bcc9809933e12077d302771b127fde943  https://github.com/lindstrm/bredvid/releases/download/driver-7be1920/bredvid-display-7be1920.zip

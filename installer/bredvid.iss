@@ -9,8 +9,9 @@
 ;     adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll next to them (the host looks
 ;     for adb next to its exe first), THIRD-PARTY-NOTICES.txt and licenses\.
 ;   - {app}\driver: Bredvid's display driver package (bredvid_display.inf/.dll/
-;     .cat, unsigned), install-local.ps1 and nefconc.exe, from a pinned GitHub
-;     Actions run of .github/workflows/driver.yml (installer/deps.lock).
+;     .cat, unsigned), install-local.ps1 and nefconc.exe, from the zip of a
+;     GitHub Actions run of .github/workflows/driver.yml that a pre-release
+;     holds (installer/deps.lock).
 ;   - firewall: inbound allow rules (TCP and UDP, private and domain networks)
 ;     for both exes.
 ;   - an older Bredvid's Virtual Display Driver (the one it installed itself,

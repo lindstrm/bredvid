@@ -4,33 +4,29 @@
 # It does not build Rust or the driver. It packs what is already built:
 #   installer/build-installer.sh [--ui bredvid.exe] [--host bredvid-host.exe]
 #                                [--driver DIR] [--version X.Y.Z]
-#   installer/build-installer.sh --pin-driver RUN_ID   (then builds as above)
 # Defaults: host-ui/target/x86_64-pc-windows-gnullvm/release/bredvid.exe,
 #           host/target/x86_64-pc-windows-gnullvm/release/bredvid-host.exe,
-#           the display driver package from the GitHub Actions run deps.lock pins,
+#           the display driver package deps.lock pins,
 #           the version in host-ui/Cargo.toml.
 # --driver DIR     use an unzipped bredvid-display artifact (or the same five files:
 #                  bredvid_display.inf/.dll/.cat, install-local.ps1, nefconc.exe)
-#                  instead of the pinned run; their sha256s are printed, not checked.
-# --pin-driver ID  download the artifact of driver.yml run ID, write its run ID,
-#                  artifact name and file sha256s into deps.lock, and build with it.
+#                  instead of the pinned package; their sha256s are printed, not checked.
 # Environment: BREDVID_UI_EXE, BREDVID_HOST_EXE, BREDVID_DRIVER_DIR, BREDVID_VERSION,
 #   BREDVID_INSTALLER_CACHE      downloads (default /mnt/tank/toolchains/bredvid-installer-cache)
 #   BREDVID_INSTALLER_TOOLCHAIN  Wine + Inno Setup (default /mnt/tank/toolchains/bredvid-installer)
 #
-# Why a pinned Actions run: the driver only builds on Windows (MSVC + WDK), which
-# GitHub Actions does; Bredvid publishes no driver release. An artifact needs a
-# signed-in gh (`gh auth login`) and GitHub deletes it after 90 days, so the run
-# ID and every file's sha256 are pinned in deps.lock: the same inputs give the
-# same installer, a changed file fails the build, and an expired artifact fails
-# with what to do (re-run the workflow and --pin-driver the new run, or --driver).
+# The driver only builds on Windows (MSVC + WDK), which GitHub Actions does
+# (.github/workflows/driver.yml). An Actions artifact needs a signed-in gh and is
+# deleted after 90 days, so one run's package is zipped once and published as an
+# asset of a GitHub pre-release (driver-<sha>); deps.lock pins its URL and sha256
+# like every other download. deps.lock says how to publish a newer one.
 #
 # Steps: download what deps.lock pins (checks sha256, fails on a mismatch),
 # set up portable Wine with Inno Setup 6 on the first run, fill installer/build/
 # (exes, adb, the driver package, install-local.ps1, nefconc), then compile
 # bredvid.iss with ISCC under Wine.
-# Needs: bash, curl, sha256sum, unzip, tar (xz), od; gh for the pinned driver;
-# on the first run also xvfb-run (Inno Setup's own installer wants a display). No root.
+# Needs: bash, curl, sha256sum, unzip, tar (xz), od; on the first run also
+# xvfb-run (Inno Setup's own installer wants a display). No root, no sign-in.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -41,9 +37,7 @@ ui_exe=${BREDVID_UI_EXE:-$repo/host-ui/target/x86_64-pc-windows-gnullvm/release/
 host_exe=${BREDVID_HOST_EXE:-$repo/host/target/x86_64-pc-windows-gnullvm/release/bredvid-host.exe}
 driver_dir=${BREDVID_DRIVER_DIR:-}
 version=${BREDVID_VERSION:-}
-pin_run=
-gh_repo=lindstrm/bredvid
-# What the installer needs from the driver artifact.
+# What the installer needs from the driver package.
 driver_files=(bredvid_display.inf bredvid_display.dll bredvid_display.cat install-local.ps1 nefconc.exe)
 
 die() { echo "build-installer: $*" >&2; exit 1; }
@@ -54,13 +48,11 @@ while [ $# -gt 0 ]; do
         --ui) ui_exe=${2:?--ui needs a path}; shift 2 ;;
         --host) host_exe=${2:?--host needs a path}; shift 2 ;;
         --driver) driver_dir=${2:?--driver needs a folder}; shift 2 ;;
-        --pin-driver) pin_run=${2:?--pin-driver needs a run ID}; shift 2 ;;
         --version) version=${2:?--version needs X.Y.Z}; shift 2 ;;
         -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         *) die "unknown argument: $1 (see --help)" ;;
     esac
 done
-[ -z "$pin_run" ] || [ -z "$driver_dir" ] || die "--pin-driver and --driver don't go together"
 
 for tool in curl sha256sum unzip tar xz od; do
     command -v "$tool" >/dev/null || die "$tool is missing"
@@ -99,80 +91,10 @@ fetch() {
     printf '%s\n' "$file"
 }
 
-# gh_download <run> <artifact> <dir>: the run's artifact, unzipped into dir.
-gh_download() {
-    local run=$1 artifact=$2 dir=$3
-    command -v gh >/dev/null || die "gh (GitHub CLI) is needed to download the driver artifact; or pass --driver DIR"
-    rm -rf "$dir.part"
-    mkdir -p "$dir.part"
-    echo "   downloading artifact $artifact of run $run ($gh_repo)" >&2
-    if ! gh run download "$run" -R "$gh_repo" -n "$artifact" -D "$dir.part" >&2; then
-        rm -rf "$dir.part"
-        die "couldn't download the driver artifact '$artifact' of run $run.
-   gh has to be signed in (gh auth login), and GitHub deletes Actions artifacts
-   after 90 days. To build again: run the driver workflow
-     gh workflow run driver.yml -R $gh_repo --ref <branch>
-   wait for it, then pin the new run:
-     installer/build-installer.sh --pin-driver <run ID>
-   or pass --driver DIR with an unzipped bredvid-display artifact."
-    fi
-    rm -rf "$dir"
-    mv "$dir.part" "$dir"
-}
-
-# pin_driver <run>: downloads that run's bredvid-display artifact and writes its
-# run ID, artifact name and the files' sha256s into deps.lock.
-pin_driver() {
-    local run=$1 artifact dir f tmp
-    command -v gh >/dev/null || die "gh (GitHub CLI) is needed for --pin-driver"
-    artifact=$(gh api "repos/$gh_repo/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.name | startswith("bredvid-display-")) | .name' | head -n1) ||
-        die "couldn't list the artifacts of run $run"
-    [ -n "$artifact" ] || die "run $run has no bredvid-display artifact (expired, or not a driver.yml run)"
-    dir=$cache/driver-run-$run
-    gh_download "$run" "$artifact" "$dir"
-    tmp=$(mktemp)
-    awk '$1 != "driver-run" && $1 != "driver-file"' "$here/deps.lock" >"$tmp"
-    printf 'driver-run       %s  %s\n' "$run" "$artifact" >>"$tmp"
-    for f in "${driver_files[@]}"; do
-        [ -f "$dir/$f" ] || die "the artifact of run $run has no $f"
-        printf 'driver-file      %s  %s\n' "$(sha256sum "$dir/$f" | cut -d' ' -f1)" "$f" >>"$tmp"
-    done
-    mv "$tmp" "$here/deps.lock"
-    echo "   pinned run $run ($artifact) in deps.lock" >&2
-}
-
-# The driver package's folder: --driver, or the pinned run (downloaded once
-# into the cache, every file checked against deps.lock).
-pinned_driver() {
-    local run artifact dir f want got
-    read -r run artifact < <(awk '$1 == "driver-run" { print $2, $3 }' "$here/deps.lock")
-    [ -n "${artifact:-}" ] || die "deps.lock pins no driver run (driver-run); use --pin-driver RUN_ID or --driver DIR"
-    dir=$cache/driver-run-$run
-    for f in "${driver_files[@]}"; do
-        if [ ! -f "$dir/$f" ]; then
-            gh_download "$run" "$artifact" "$dir"
-            break
-        fi
-    done
-    for f in "${driver_files[@]}"; do
-        want=$(awk -v n="$f" '$1 == "driver-file" && $3 == n { print $2 }' "$here/deps.lock")
-        [ -n "$want" ] || die "deps.lock has no sha256 for $f (driver-file); use --pin-driver $run"
-        [ -f "$dir/$f" ] || die "the artifact of run $run has no $f"
-        got=$(sha256sum "$dir/$f" | cut -d' ' -f1)
-        [ "$got" = "$want" ] || die "sha256 mismatch for $f of run $run: got $got, deps.lock says $want"
-        echo "   ok  driver $f  $got" >&2
-    done
-    echo "   driver: run $run, $artifact" >&2
-    printf '%s\n' "$dir"
-}
-
 step "dependencies (deps.lock, cache $cache)"
 adb_zip=$(fetch platform-tools)
 inno_exe=$(fetch innosetup)
 wine_tar=$(fetch wine)
-if [ -n "$pin_run" ]; then
-    pin_driver "$pin_run"
-fi
 if [ -n "$driver_dir" ]; then
     [ -d "$driver_dir" ] || die "--driver $driver_dir isn't a folder"
     for f in "${driver_files[@]}"; do
@@ -180,7 +102,15 @@ if [ -n "$driver_dir" ]; then
         echo "   driver $f  $(sha256sum "$driver_dir/$f" | cut -d' ' -f1)  (from --driver, not checked)"
     done
 else
-    driver_dir=$(pinned_driver)
+    # The pinned package's zip (checked by fetch), unpacked next to it in the cache.
+    driver_zip=$(fetch driver)
+    driver_dir=${driver_zip%.zip}
+    rm -rf "$driver_dir"
+    mkdir -p "$driver_dir"
+    unzip -q "$driver_zip" -d "$driver_dir"
+    for f in "${driver_files[@]}"; do
+        [ -f "$driver_dir/$f" ] || die "${driver_zip##*/} has no $f"
+    done
 fi
 # WUDFHost refuses a driver signed on the PC if its DLL demands an embedded signature
 # (/INTEGRITYCHECK, IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY = 0x80): the PE header's
