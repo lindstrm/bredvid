@@ -186,12 +186,6 @@ impl Monitor {
         take(&self.swap)
     }
 
-    pub fn has_swap_chain(&self) -> bool {
-        lock(&self.swap)
-            .as_ref()
-            .is_some_and(SwapChainProcessor::is_running)
-    }
-
     /// Install a frame ring and wake the worker. `Err(ring)` once torn down; otherwise the
     /// ring it replaced, to drop with no lock held.
     #[allow(clippy::result_large_err)]
