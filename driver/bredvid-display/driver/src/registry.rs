@@ -17,9 +17,9 @@ use crate::monitor::Monitor;
 
 struct Registry {
     monitors: Vec<Arc<Monitor>>,
-    /// The last list of a departed monitor per id, unioned into the next monitor with that
-    /// id: Windows pins the settable modes at arrival, so this is what lets a return to an
-    /// earlier size be an in-place mode set instead of a hotplug.
+    /// The last list of a departed monitor per EDID serial (per client), unioned into the
+    /// next monitor with that serial: Windows pins the settable modes at arrival, so this is
+    /// what lets a return to an earlier size be an in-place mode set instead of a hotplug.
     mode_history: Vec<(u32, Vec<Mode>)>,
 }
 
@@ -46,7 +46,8 @@ impl Registry {
             .map(|m| (m.id, m.owner == owner))
             .collect();
         let id = modes::choose_id(&live, preferred_id, exact)?;
-        if let Some((_, prev)) = self.mode_history.iter().find(|(i, _)| *i == id) {
+        let serial = bredvid_display_proto::edid::session_serial(session_id);
+        if let Some((_, prev)) = self.mode_history.iter().find(|(s, _)| *s == serial) {
             modes::union_history(&mut modes, prev, requested_mhz);
         }
         let monitor = Arc::new(Monitor::pending(owner, id, session_id, modes));
@@ -76,6 +77,11 @@ pub fn find(pred: impl Fn(&Monitor) -> bool) -> Option<Arc<Monitor>> {
     registry().monitors.iter().find(|m| pred(m)).cloned()
 }
 
+/// The most recently added live monitor matching `pred`.
+pub fn find_last(pred: impl Fn(&Monitor) -> bool) -> Option<Arc<Monitor>> {
+    registry().monitors.iter().rev().find(|m| pred(m)).cloned()
+}
+
 /// Snapshot for power transitions; workers are joined after releasing the registry lock.
 pub fn all() -> Vec<Arc<Monitor>> {
     registry().monitors.clone()
@@ -94,10 +100,14 @@ pub fn remove(pred: impl Fn(&Monitor) -> bool) -> Vec<Arc<Monitor>> {
 
 fn record_modes(reg: &mut Registry, monitor: &Monitor) {
     let modes = monitor.modes();
-    if let Some(slot) = reg.mode_history.iter_mut().find(|(i, _)| *i == monitor.id) {
+    if let Some(slot) = reg
+        .mode_history
+        .iter_mut()
+        .find(|(s, _)| *s == monitor.serial)
+    {
         slot.1 = modes;
     } else {
-        reg.mode_history.push((monitor.id, modes));
+        reg.mode_history.push((monitor.serial, modes));
     }
 }
 
@@ -108,7 +118,7 @@ pub fn remove_entry(target: &Arc<Monitor>) -> Option<Arc<Monitor>> {
 }
 
 /// Register `owner`'s pending monitor for `session_id` under the id [`modes::choose_id`]
-/// picks, with the id's history unioned into `modes` at no rate above `requested_mhz`.
+/// picks, with the client's history unioned into `modes` at no rate above `requested_mhz`.
 /// Choosing and inserting share one guard, so two concurrent ADDs never take the same id.
 pub fn insert(
     owner: u32,

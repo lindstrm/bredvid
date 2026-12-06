@@ -131,10 +131,12 @@ unsafe fn fill_monitor_modes<M>(
     out_args: &mut iddcx::IDARG_OUT_PARSEMONITORDESCRIPTION,
     make: impl Fn(u32, u32, u32) -> M,
 ) -> NTSTATUS {
-    let Ok(id) = edid::get_serial(edid) else {
+    let Ok(serial) = edid::get_serial(edid) else {
         return STATUS_INVALID_PARAMETER;
     };
-    let Some(modes) = crate::registry::find(|m| m.id == id).map(|m| m.modes()) else {
+    // The newest: a restarted host's monitor for the same client can briefly overlap the
+    // one its predecessor left behind, and the OS asks while creating the new one.
+    let Some(modes) = crate::registry::find_last(|m| m.serial == serial).map(|m| m.modes()) else {
         return STATUS_NOT_FOUND;
     };
     let count = flatten(&modes).count() as u32;

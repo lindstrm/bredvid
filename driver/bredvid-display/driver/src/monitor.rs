@@ -59,10 +59,13 @@ pub struct Stats {
 pub struct Monitor {
     /// The process whose ADD created this monitor; every later verb must come from it.
     pub owner: u32,
-    /// EDID serial and connector index, the key the mode DDIs match on.
+    /// The connector index (and slot in `1..=MAX_MONITOR_ID`).
     pub id: u32,
     /// The owner's key.
     pub session_id: u64,
+    /// The EDID serial, from `session_id` ([`edid::session_serial`]): the key the mode DDIs
+    /// match on, and what keeps a client the same monitor to Windows in any slot.
+    pub serial: u32,
     /// The watchdog reap skips a monitor still initialising.
     pub created_at: Instant,
     object: OnceLock<SendMonitor>,
@@ -109,6 +112,7 @@ impl Monitor {
             owner,
             id,
             session_id,
+            serial: edid::session_serial(session_id),
             created_at: Instant::now(),
             object: OnceLock::new(),
             arrival: OnceLock::new(),
@@ -480,7 +484,13 @@ pub fn create_monitor(owner: u32, req: &AddRequest) -> Result<(u32, u32, u32, i3
         max_frame_avg_nits: req.max_frame_avg_nits,
         min_millinits: req.min_luminance_millinits,
     };
-    let mut edid = edid::generate(id, lum, Some((req.width, req.height, req.refresh_mhz)));
+    // Serial and container id follow the session key, not the slot: the same client is the
+    // same monitor to Windows (position, scale, mode) whichever connector it lands on.
+    let mut edid = edid::generate(
+        monitor.serial,
+        lum,
+        Some((req.width, req.height, req.refresh_mhz)),
+    );
     let desc = iddcx::IDDCX_MONITOR_DESCRIPTION {
         Size: core::mem::size_of::<iddcx::IDDCX_MONITOR_DESCRIPTION>() as u32,
         Type: iddcx::IDDCX_MONITOR_DESCRIPTION_TYPE::IDDCX_MONITOR_DESCRIPTION_TYPE_EDID,
@@ -488,7 +498,7 @@ pub fn create_monitor(owner: u32, req: &AddRequest) -> Result<(u32, u32, u32, i3
         // `edid` outlives the synchronous IddCxMonitorCreate below.
         pData: edid.as_mut_ptr().cast(),
     };
-    let (d1, d2, d3, d4) = modes::container_guid(id);
+    let (d1, d2, d3, d4) = modes::session_container_guid(req.session_id);
     let mut info = iddcx::IDDCX_MONITOR_INFO {
         Size: core::mem::size_of::<iddcx::IDDCX_MONITOR_INFO>() as u32,
         MonitorContainerId: wdk_sys::GUID {

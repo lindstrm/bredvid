@@ -216,6 +216,11 @@ pub const CAP_UPDATE_MODES: u32 = 1 << 2;
 pub const CAP_SCOPED_CLEAR: u32 = 1 << 3;
 /// [`InfoReply::caps`]: [`IOCTL_CREATE_NAMED_RING`] creates the ring in the driver.
 pub const CAP_NAMED_RING: u32 = 1 << 6;
+/// [`InfoReply::caps`]: a monitor's EDID serial and container id come from the ADD's
+/// [`AddRequest::session_id`] ([`crate::edid::session_serial`],
+/// [`crate::modes::session_container_guid`]), not from its connector slot, so a host that
+/// keys a client the same way every time gives Windows the same monitor every time.
+pub const CAP_DEVICE_IDENTITY: u32 = 1 << 7;
 
 /// [`IOCTL_GET_INFO`] reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

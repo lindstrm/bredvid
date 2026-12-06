@@ -14,9 +14,9 @@
 //! fall through to `STATUS_NOT_SUPPORTED`.
 
 use bredvid_display_proto::control::{
-    self, AddReply, AddRequest, CAP_HDR, CAP_NAMED_RING, CAP_SCOPED_CLEAR, CAP_UPDATE_MODES,
-    ClearFrameRingRequest, CreateNamedRingReply, CreateNamedRingRequest, INFO_MAGIC, InfoReply,
-    RenderAdapterRequest, SessionRequest, UpdateModesRequest,
+    self, AddReply, AddRequest, CAP_DEVICE_IDENTITY, CAP_HDR, CAP_NAMED_RING, CAP_SCOPED_CLEAR,
+    CAP_UPDATE_MODES, ClearFrameRingRequest, CreateNamedRingReply, CreateNamedRingRequest,
+    INFO_MAGIC, InfoReply, RenderAdapterRequest, SessionRequest, UpdateModesRequest,
 };
 use bredvid_display_proto::{PROTOCOL_VERSION, modes, ring};
 use wdk_sys::{NTSTATUS, WDFREQUEST};
@@ -52,7 +52,11 @@ pub unsafe fn dispatch(request: WDFREQUEST, ioctl_code: u32) {
                 watchdog_timeout_ms: crate::watchdog::WATCHDOG_TIMEOUT_S * 1000,
                 max_monitors: modes::MAX_MONITOR_ID,
                 max_ring_slots: ring::MAX_SLOTS as u32,
-                caps: CAP_HDR | CAP_UPDATE_MODES | CAP_SCOPED_CLEAR | CAP_NAMED_RING,
+                caps: CAP_HDR
+                    | CAP_UPDATE_MODES
+                    | CAP_SCOPED_CLEAR
+                    | CAP_NAMED_RING
+                    | CAP_DEVICE_IDENTITY,
                 driver_version: driver_version(),
             };
             reply_with(request, &reply.encode());
