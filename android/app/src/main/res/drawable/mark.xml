@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark, as in host-ui/tools/gen_icons.py and the mock: a monitor's outline
+     with two smaller displays stacked on its right. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path
+        android:pathData="M8,17.25h26a1.75,1.75 0,0 1,1.75 1.75v26a1.75,1.75 0,0 1,-1.75 1.75h-26a1.75,1.75 0,0 1,-1.75 -1.75v-26a1.75,1.75 0,0 1,1.75 -1.75z"
+        android:strokeWidth="4.5"
+        android:strokeColor="@color/ink" />
+    <path
+        android:fillColor="@color/mint"
+        android:pathData="M45,15h12a3,3 0,0 1,3 3v9a3,3 0,0 1,-3 3h-12a3,3 0,0 1,-3 -3v-9a3,3 0,0 1,3 -3z" />
+    <path
+        android:fillColor="@color/mint"
+        android:pathData="M45,34h12a3,3 0,0 1,3 3v9a3,3 0,0 1,-3 3h-12a3,3 0,0 1,-3 -3v-9a3,3 0,0 1,3 -3z" />
+</vector>

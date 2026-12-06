@@ -1,23 +1,28 @@
 package fyi.jocke.bredvid
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.Resources
+import android.graphics.text.LineBreaker
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
-import android.text.InputFilter
-import android.text.InputType
 import android.util.Log
+import android.util.TypedValue
+import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.view.inputmethod.EditorInfo
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.AlphaAnimation
+import android.view.animation.Animation
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -30,15 +35,42 @@ import java.util.UUID
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/**
+ * The whole app. Which view is up follows from the state below ([target],
+ * [picture], [pairing], [notice], [found]); [show] asks [Screens.look] what
+ * that state looks like and draws it. Every view before the picture sits in
+ * the outline, over the video; once the picture is up only the video is left.
+ */
 class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     private lateinit var root: View
-    private lateinit var form: View
-    private lateinit var hostField: EditText
-    private lateinit var status: TextView
     private lateinit var video: SurfaceView
+
+    // The overlay after a tap on the picture.
+    private lateinit var hud: View
+    private lateinit var hudName: TextView
+    private lateinit var hudLink: TextView
     private lateinit var stats: TextView
-    private lateinit var pcsLabel: TextView
-    private lateinit var pcs: LinearLayout
+
+    // Everything before the picture: the outline, the sentence on the left, rows or keys on the right.
+    private lateinit var cover: View
+    private lateinit var screen: View
+    private lateinit var meKind: TextView
+    private lateinit var meName: TextView
+    private lateinit var meSize: TextView
+    private lateinit var sentenceRow: View
+    private lateinit var dot: View
+    private lateinit var sentence: TextView
+    private lateinit var codeRow: LinearLayout
+    private lateinit var line: TextView
+    private lateinit var cancel: Button
+    private lateinit var side: View
+    private lateinit var rowsLabel: View
+    private lateinit var rows: LinearLayout
+    private lateinit var addr: View
+    private lateinit var hostField: EditText
+    private lateinit var pad: LinearLayout
+    private val places = ArrayList<TextView>()
+    private val digitKeys = ArrayList<Button>()
 
     /** Where to stream to while the stream view is up; survives the surface being recreated. */
     private var target: Pair<String, Int>? = null
@@ -58,19 +90,49 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     private var streamingSince = 0L
     @Volatile private var scanning = false
     private var scanner: Thread? = null
-    /** The PC list as last drawn: each PC and whether this device is paired with it. */
-    private var shown: List<Pair<FoundPc, Boolean>> = emptyList()
+    /** What the last scan found. */
+    private var found: List<FoundPc> = emptyList()
 
-    /** The code typed into the pair dialog, sent with the next connection only. */
+    /** The code typed on the code view's keys, sent with the next connection only. */
     private var pairCode: String? = null
-    /** Up while asking for a PC's pairing code; scanning and auto-connect wait meanwhile. */
-    private var pairDialog: AlertDialog? = null
+    /** Set while a PC's pairing code is being asked for; scanning and auto-connect wait meanwhile. */
+    private var pairing: PairRequest? = null
+
+    /** The PC of the current or the last connection; its name once known. Views name it. */
+    private var peer: Peer? = null
+    /** The current client has delivered STREAM_START: the picture is up, with nothing over it. */
+    private var picture = false
+    /** The size of the picture the PC sends, from its STREAM_START. */
+    private var streamSize: Pair<Int, Int>? = null
+    /** Why the list shows a sentence of its own (dropped, ended on the PC, an error). */
+    private var notice: Notice? = null
+    /** The rows as last drawn, so a scan that changes nothing redraws nothing. */
+    private var rowsShown: List<Row>? = null
+    /** The last "showing ..." line written to the log. */
+    private var showing = ""
+    /** Redraws when a dropped stream's reconnect window ends. */
+    private val redraw = Runnable { if (!isDestroyed) show() }
 
     private val prefs by lazy { getPreferences(MODE_PRIVATE) }
     /** Random per-install ID sent in every HELLO; PCs keep their pairing under it. */
     private val deviceId: String by lazy {
         prefs.getString(KEY_DEVICE_ID, null)
             ?: UUID.randomUUID().toString().also { prefs.edit().putString(KEY_DEVICE_ID, it).apply() }
+    }
+
+    private data class Peer(val name: String?, val host: String, val port: Int)
+
+    /** A PC's request for its code, and the digits typed so far. */
+    private class PairRequest(val host: String, val port: Int, val hostName: String, val reason: String) {
+        val entry = CodeEntry(locked = Screens.pairWhy(reason) == PairWhy.LOCKED)
+    }
+
+    /** What this device tells the PC about itself in HELLO. */
+    private data class Self(val name: String, val width: Int, val height: Int, val fps: Int)
+
+    private sealed class Row {
+        data class Pc(val pc: FoundPc, val paired: Boolean) : Row()
+        data class Fact(val key: String, val value: String) : Row()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,53 +143,86 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
         root = findViewById(R.id.root)
-        form = findViewById(R.id.form)
-        hostField = findViewById(R.id.host)
-        status = findViewById(R.id.status)
         video = findViewById(R.id.video)
+        hud = findViewById(R.id.hud)
+        hudName = findViewById(R.id.hud_name)
+        hudLink = findViewById(R.id.hud_link)
         stats = findViewById(R.id.stats)
-        pcsLabel = findViewById(R.id.pcs_label)
-        pcs = findViewById(R.id.pcs)
+        cover = findViewById(R.id.cover)
+        screen = findViewById(R.id.screen)
+        meKind = findViewById(R.id.me_kind)
+        meName = findViewById(R.id.me_name)
+        meSize = findViewById(R.id.me_size)
+        sentenceRow = findViewById(R.id.sentence_row)
+        dot = findViewById(R.id.dot)
+        sentence = findViewById(R.id.sentence)
+        codeRow = findViewById(R.id.code)
+        line = findViewById(R.id.line)
+        cancel = findViewById(R.id.cancel)
+        side = findViewById(R.id.side)
+        rowsLabel = findViewById(R.id.rows_label)
+        rows = findViewById(R.id.rows)
+        addr = findViewById(R.id.addr)
+        hostField = findViewById(R.id.host)
+        pad = findViewById(R.id.pad)
+        logLook()
+        buildCodeViews()
 
-        hostField.setText(getPreferences(MODE_PRIVATE).getString("host", "127.0.0.1"))
+        // A tap beside a button ends here, not on the video underneath (which toggles the overlay).
+        cover.isClickable = true
+        hud.isClickable = true
+        // Where the app is drawn under the system bars, a cutout or the keyboard
+        // (Android 15 and later), keep the outline clear of them.
+        cover.setOnApplyWindowInsetsListener { v, insets ->
+            val i = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
+            )
+            v.setPadding(i.left, i.top, i.right, i.bottom)
+            insets
+        }
+
         hostField.setOnEditorActionListener { _, _, _ -> connect(); true }
         findViewById<Button>(R.id.connect).setOnClickListener { connect() }
+        cancel.setOnClickListener { back() }
+        findViewById<Button>(R.id.hud_disconnect).setOnClickListener { back() }
         video.holder.addCallback(this)
-        video.setOnClickListener {
-            stats.visibility = if (stats.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
+        video.setOnClickListener { toggleHud() }
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
-                if (target != null) disconnect(null) else finish()
+                if (!back()) finish()
             }
         }
+        showSelf()
+        show()
         handleLaunch(intent)
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
-        if (target == null && pairDialog == null) {
+        if (target == null && pairing == null) {
             autoConnectUntil = SystemClock.elapsedRealtime() + AUTO_CONNECT_WINDOW_MS
             startScanning()
         }
+        showSelf()
+        show()
     }
 
     override fun onPause() {
         super.onPause()
         resumed = false
         stopScanning()
+        dot.clearAnimation()
     }
 
     override fun onDestroy() {
-        pairDialog?.dismiss()
-        pairDialog = null
+        root.removeCallbacks(redraw)
         super.onDestroy()
     }
 
-    /** Looks for PCs every couple of seconds while the form is showing. */
+    /** Looks for PCs every couple of seconds while a list view is showing. */
     private fun startScanning() {
-        if (scanner != null || !resumed || pairDialog != null) return
+        if (scanner != null || !resumed || pairing != null) return
         scanning = true
         scanner = Thread({
             while (scanning) {
@@ -165,26 +260,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         val autoConnect = SystemClock.elapsedRealtime() < autoConnectUntil
         if (usb != null && autoConnect) {
             Log.i(TAG, "found ${usb.name} over USB while auto-connecting")
-            connectTo(usb.target)
+            connectTo(usb.target, usb.name)
             return
         }
         if (autoConnect) Log.i(TAG, "scan found ${found.size} PC(s) while auto-connecting")
         if (found.size == 1 && autoConnect) {
-            connectTo(found[0].target)
+            connectTo(found[0].target, found[0].name)
             return
         }
-        val rows = found.map { it to (it.id.isNotEmpty() && prefs.contains(secretKey(it.id))) }
-        if (rows == shown) return
-        shown = rows
-        pcsLabel.setText(if (found.isEmpty()) R.string.pcs_searching else R.string.pcs_found)
-        pcs.removeAllViews()
-        for ((pc, paired) in rows) {
-            pcs.addView(Button(this).apply {
-                text = getString(if (paired) R.string.pc_entry_paired else R.string.pc_entry, pc.name, pc.address)
-                isAllCaps = false
-                setOnClickListener { connectTo(pc.target) }
-            })
-        }
+        this.found = found
+        show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -203,32 +288,72 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
     @SuppressLint("GestureBackNavigation")
     @Deprecated("Only used before OnBackInvokedCallback takes over")
     override fun onBackPressed() {
-        if (target != null) disconnect(null) else super.onBackPressed()
+        if (!back()) super.onBackPressed()
     }
 
+    /**
+     * Back, and the Cancel and Disconnect buttons: out of a stream (or a
+     * connection being made) or out of the code view, to the PC list with no
+     * message. False when the list is already showing.
+     */
+    private fun back(): Boolean {
+        when {
+            target != null -> disconnect(null)
+            pairing != null -> cancelPairing()
+            else -> return false
+        }
+        return true
+    }
+
+    /** Digits and Backspace from a hardware keyboard type the code, like the keys on the screen. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (pairing != null && event.action == KeyEvent.ACTION_DOWN) {
+            val digit = digitOf(event)
+            if (digit != null) {
+                typeDigit(digit)
+                return true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_DEL) {
+                deleteDigit()
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /** The digit a key press types, whatever the keyboard's layout; the number block counts with NumLock on. */
+    private fun digitOf(event: KeyEvent): Char? {
+        val typed = event.unicodeChar.toChar()
+        if (typed in '0'..'9') return typed
+        val code = event.keyCode
+        if (code in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 && event.isNumLockOn) {
+            return '0' + (code - KeyEvent.KEYCODE_NUMPAD_0)
+        }
+        return null
+    }
+
+    /** Connect beside the address field. */
     private fun connect() {
         val text = hostField.text.toString().trim()
         if (text.isEmpty()) return
-        getPreferences(MODE_PRIVATE).edit().putString("host", text).apply()
-        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(hostField.windowToken, 0)
         connectTo(text)
     }
 
-    /** Streams from `host[:port]`, switching over if already streaming from somewhere else. */
-    private fun connectTo(address: String) {
+    /**
+     * Streams from `host[:port]`, switching over if already streaming from somewhere else.
+     * [name]: the PC's name when the caller knows it (a PC from the list).
+     */
+    private fun connectTo(address: String, name: String? = null) {
         val host = address.substringBeforeLast(':', address)
         val port = address.substringAfterLast(':', "").toIntOrNull() ?: StreamClient.DEFAULT_PORT
-        connectTo(host, port, null)
+        connectTo(host, port, null, name)
     }
 
-    /** [code]: a pairing code from the pair dialog, sent with this connection. */
-    private fun connectTo(host: String, port: Int, code: String?) {
+    /** [code]: a pairing code from the code view, sent with this connection. */
+    private fun connectTo(host: String, port: Int, code: String?, name: String?) {
         if (target == host to port && client != null) return
         Log.i(TAG, "connecting to $host:$port" + if (code != null) " with a pairing code" else "")
-        pairDialog?.let {
-            pairDialog = null
-            it.dismiss()
-        }
+        pairing = null
         stopScanning()
         autoConnectUntil = 0
         streamingSince = 0
@@ -236,9 +361,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         val old = client
         client = null
         target = host to port
-        status.text = ""
-        form.visibility = View.GONE
+        peer = Peer(name, host, port)
+        picture = false
+        notice = null
         hideSystemBars(true)
+        show()
         if (old != null) {
             // Its decoder still owns the surface; start the new one once it has let go (onClosed).
             switchingFrom = old
@@ -250,11 +377,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         }
     }
 
-    /** Back to the form; [scan] false while the pair dialog takes over. */
-    private fun disconnect(error: String?, scan: Boolean = true) {
+    /**
+     * Back to the list. [error] is only logged; [notice] is what the list says
+     * about it. [scan] false while the code view takes over.
+     */
+    private fun disconnect(error: String?, scan: Boolean = true, notice: Notice? = null) {
         if (error != null) Log.w(TAG, "disconnected: $error")
         target = null
         streamingSince = 0
+        picture = false
+        this.notice = notice
         client?.stop()
         client = null
         video.visibility = View.GONE
@@ -262,9 +394,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
         )
         stats.text = ""
-        form.visibility = View.VISIBLE
-        status.text = error ?: ""
         hideSystemBars(false)
+        show()
         if (scan) startScanning()
     }
 
@@ -272,16 +403,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
 
     private fun startClient(holder: SurfaceHolder) {
         val (host, port) = target ?: return
-        val bounds = windowManager.maximumWindowMetrics.bounds
+        val me = self()
         val hello = JSONObject()
             .put("proto", StreamClient.PROTO_VERSION)
-            .put("name", deviceName())
-            .put("width", bounds.width())
-            .put("height", bounds.height())
-            .put("fps", display?.refreshRate?.roundToInt() ?: 60)
+            .put("name", me.name)
+            .put("width", me.width)
+            .put("height", me.height)
+            .put("fps", me.fps)
         val code = pairCode
         pairCode = null
+        picture = false
         client = StreamClient(host, port, holder.surface, hello, deviceId, code, this).also { it.start() }
+    }
+
+    /** The name, size and refresh rate sent in HELLO; the views show the same values. */
+    private fun self(): Self {
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        val rate = try {
+            display?.refreshRate
+        } catch (_: UnsupportedOperationException) {
+            null // a context without a display; an activity has one
+        }
+        return Self(deviceName(), bounds.width(), bounds.height(), rate?.roundToInt() ?: 60)
     }
 
     /** The name the user knows this device by ("Galaxy Tab S6"), else the model ("SM-T860"). */
@@ -295,10 +438,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         // App went to the background: stop, and reconnect when the surface comes back.
         client?.stop()
         client = null
+        if (target != null && !isDestroyed) {
+            // Coming back starts a new connection, so it comes back to "Connecting".
+            picture = false
+            show()
+        }
     }
 
     override fun secretFor(hostId: String): ByteArray? =
         prefs.getString(secretKey(hostId), null)?.let { Pairing.unhex(it) }
+
+    override fun onHostName(client: StreamClient, hostName: String) = runOnUiThread {
+        if (client !== this.client) return@runOnUiThread
+        peer = peer?.copy(name = hostName)
+        show()
+    }
 
     override fun onPaired(client: StreamClient, hostId: String, secret: ByteArray) {
         // Replaces any older secret for this PC; only PAIRED ever changes a stored secret.
@@ -313,9 +467,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         // Not a dropped stream: no error text and no reconnect window. The client
         // ends by itself; its onClosed is ignored once it's no longer this.client.
         this.client = null
+        // The code view: scanning stays off until the code is sent or cancelled.
+        stopScanning()
+        pairing = PairRequest(host, port, hostName, reason)
         disconnect(null, scan = false)
         autoConnectUntil = 0
-        showPairDialog(host, port, hostName, reason)
     }
 
     override fun onHostClosed(client: StreamClient, reason: String) = runOnUiThread {
@@ -324,65 +480,43 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         // Like Back: the PC meant it, so no reconnect window. The client ends by
         // itself; its onClosed is ignored once it's no longer this.client.
         this.client = null
-        disconnect(getString(R.string.closed_by_pc))
+        disconnect(getString(R.string.closed_by_pc), notice = Notice.Closed(reason))
         autoConnectUntil = 0
     }
 
-    /** Asks for the code the PC shows. OK reconnects with it; Cancel stays on the form. */
-    private fun showPairDialog(host: String, port: Int, hostName: String, reason: String) {
-        stopScanning()
-        val field = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
-            filters = arrayOf(InputFilter.LengthFilter(6))
-            hint = getString(R.string.pair_code_hint)
-            imeOptions = EditorInfo.IME_ACTION_DONE
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+    /** A digit from the code view's keys or a keyboard. The sixth one sends the code: there is no OK. */
+    private fun typeDigit(digit: Char) {
+        val request = pairing ?: return
+        val code = request.entry.digit(digit)
+        showCode(request.entry)
+        if (code != null) {
+            Log.i(TAG, "sending the code typed on the keys")
+            connectTo(request.host, request.port, code, request.hostName)
         }
-        val pad = (24 * resources.displayMetrics.density).roundToInt()
-        val box = FrameLayout(this).apply {
-            setPadding(pad, 0, pad, 0)
-            addView(field)
-        }
-        val why = when (reason) {
-            "wrong_code" -> R.string.pair_wrong_code
-            "expired" -> R.string.pair_expired
-            "busy" -> R.string.pair_busy
-            "locked" -> R.string.pair_locked
-            else -> null
-        }
-        val message = getString(R.string.pair_message) + (why?.let { "\n\n" + getString(it) } ?: "")
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.pair_title, hostName))
-            .setMessage(message)
-            .setView(box)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                pairDialog = null
-                connectTo(host, port, field.text.toString().trim().ifEmpty { null })
-            }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> cancelPairing() }
-            .setOnCancelListener { cancelPairing() }
-            .create()
-        field.setOnEditorActionListener { _, _, _ ->
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-            true
-        }
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
-        pairDialog = dialog
-        dialog.show()
-        field.requestFocus()
     }
 
-    /** Back on the form without connecting by itself; the PC list still works. */
+    private fun deleteDigit() {
+        val request = pairing ?: return
+        request.entry.delete()
+        showCode(request.entry)
+    }
+
+    /** Back on the list without connecting by itself; the PC list still works. */
     private fun cancelPairing() {
-        pairDialog = null
+        pairing = null
         autoConnectUntil = 0
         startScanning()
+        show()
     }
 
     override fun onStreamStart(client: StreamClient, width: Int, height: Int) = runOnUiThread {
         if (client === this.client) {
             streamingSince = SystemClock.elapsedRealtime()
             fitVideo(width, height)
+            picture = true
+            streamSize = width to height
+            fillHud()
+            show()
         }
     }
 
@@ -401,8 +535,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
             val now = SystemClock.elapsedRealtime()
             val wasStreaming = streamingSince > 0 && now - streamingSince > REARM_AFTER_MS
             Log.i(TAG, "stream closed (${if (streamingSince > 0) now - streamingSince else -1} ms in), reconnect: $wasStreaming")
-            disconnect(error ?: "Disconnected")
-            if (wasStreaming) autoConnectUntil = now + AUTO_CONNECT_WINDOW_MS
+            val text = error ?: getString(R.string.disconnected)
+            if (wasStreaming) {
+                // Set before the scanner starts, which reads it on its own thread.
+                autoConnectUntil = now + AUTO_CONNECT_WINDOW_MS
+                // The list from before the stream is old news; "looking again" starts empty.
+                found = emptyList()
+                root.removeCallbacks(redraw)
+                root.postDelayed(redraw, AUTO_CONNECT_WINDOW_MS + 50)
+                disconnect(text, notice = Notice.Dropped(text, autoConnectUntil))
+            } else {
+                disconnect(text, notice = Notice.Failed(text))
+            }
         }
     }
 
@@ -422,6 +566,355 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         } else {
             controller.show(WindowInsets.Type.systemBars())
         }
+    }
+
+    // ---- drawing ----
+
+    /** Draws what the state says: the picture with nothing over it, or one of the views in the outline. */
+    private fun show() {
+        val request = pairing
+        val look = Screens.look(
+            Situation(
+                connecting = target != null,
+                picture = picture,
+                pairing = request != null,
+                pairReason = request?.reason,
+                notice = notice,
+                pcs = found.size,
+                now = SystemClock.elapsedRealtime(),
+            ),
+        )
+        logShowing(look)
+        if (look.screen == Screen.STREAMING) {
+            blink(false)
+            cover.visibility = View.GONE
+            return
+        }
+        hud.visibility = View.GONE
+        cover.visibility = View.VISIBLE
+        screen.setBackgroundResource(
+            when (look.outline) {
+                Outline.SOLID -> R.drawable.outline_solid
+                Outline.WARN -> R.drawable.outline_warn
+                else -> R.drawable.outline_dashed
+            },
+        )
+
+        val text = when (look.sentence) {
+            Sentence.LOOKING -> getString(R.string.say_looking)
+            Sentence.ONE_PC -> getString(R.string.say_one_pc)
+            Sentence.PCS -> getString(R.string.say_pcs, found.size.toString())
+            Sentence.CONNECTING -> getString(R.string.say_connecting, Screens.unbroken(peerName()))
+            Sentence.CODE -> getString(R.string.say_code, Screens.unbroken(request?.hostName ?: peerName()))
+            Sentence.CLOSED -> getString(R.string.closed_by_pc)
+            Sentence.TEXT -> Screens.asSentence(
+                when (val n = notice) {
+                    is Notice.Dropped -> n.error
+                    is Notice.Failed -> n.error
+                    else -> ""
+                },
+            )
+            Sentence.NONE -> ""
+        }
+        // An error can be two sentences long: it gets the smaller size, never fewer words.
+        val long = look.sentence == Sentence.TEXT && Screens.isLong(text)
+        sentence.setTextSize(TypedValue.COMPLEX_UNIT_PX, resources.getDimension(if (long) R.dimen.h1_long else R.dimen.h1))
+        sentence.lineHeight = resources.getDimensionPixelSize(if (long) R.dimen.h1_long_line else R.dimen.h1_line)
+        sentence.breakStrategy = if (long) LineBreaker.BREAK_STRATEGY_HIGH_QUALITY else LineBreaker.BREAK_STRATEGY_BALANCED
+        if (sentence.text.toString() != text) sentence.text = text
+        trimSentence()
+        placeDot(look.dot)
+        blink(look.dot == Dot.BUSY)
+
+        val lineText = when (look.line) {
+            Line.NONE -> null
+            Line.CONNECTS_BY_ITSELF -> getString(R.string.line_looking)
+            Line.PICK -> getString(R.string.line_pick, kind())
+            Line.LOOKING_AGAIN -> getString(R.string.line_looking_again, peerName())
+            Line.ENDED_ON_PC -> getString(R.string.line_closed, peerName(), kind())
+            Line.REASON -> Screens.pairWhy(request?.reason)?.let {
+                getString(
+                    when (it) {
+                        PairWhy.WRONG_CODE -> R.string.pair_wrong_code
+                        PairWhy.EXPIRED -> R.string.pair_expired
+                        PairWhy.BUSY -> R.string.pair_busy
+                        PairWhy.LOCKED -> R.string.pair_locked
+                    },
+                )
+            }
+        }
+        line.visibility = if (lineText != null) View.VISIBLE else View.GONE
+        line.text = lineText ?: ""
+        line.setTextColor(getColor(if (look.line == Line.REASON) R.color.warn else R.color.muted))
+        cancel.visibility = if (look.cancel) View.VISIBLE else View.GONE
+
+        val keys = look.side == Side.KEYS
+        codeRow.visibility = if (keys) View.VISIBLE else View.GONE
+        pad.visibility = if (keys) View.VISIBLE else View.GONE
+        side.visibility = if (keys) View.GONE else View.VISIBLE
+        if (keys) {
+            request?.let { showCode(it.entry) }
+        } else {
+            rowsLabel.visibility = if (look.side == Side.PCS) View.VISIBLE else View.GONE
+            showRows(rowsFor(look.side))
+        }
+        val typing = look.side == Side.PCS || look.side == Side.HINTS
+        addr.visibility = if (typing) View.VISIBLE else View.GONE
+        // The system keyboard belongs to the address field only: never on the code view.
+        if (!typing) hideKeyboard()
+    }
+
+    private fun rowsFor(side: Side): List<Row> = when (side) {
+        Side.PCS -> found.map { Row.Pc(it, it.id.isNotEmpty() && prefs.contains(secretKey(it.id))) }
+        Side.HINTS -> listOf(
+            Row.Fact(getString(R.string.hint_cable), getString(R.string.hint_cable_do)),
+            Row.Fact(getString(R.string.hint_wifi), getString(R.string.hint_wifi_do)),
+        )
+        Side.CONNECTING_FACTS -> {
+            val me = self()
+            val p = peer
+            val address = if (p != null) Screens.address(p.host, p.port) else ""
+            val name = p?.name
+            listOf(
+                Row.Fact(
+                    getString(R.string.fact_pc),
+                    if (name != null && name != address) getString(R.string.joined, name, address) else address,
+                ),
+                Row.Fact(getString(R.string.fact_link), linkText(long = true)),
+                Row.Fact(
+                    getString(R.string.fact_asking),
+                    getString(R.string.asking_for, sizeText(me.width, me.height), me.fps.toString()),
+                ),
+            )
+        }
+        Side.DROPPED_FACTS -> listOf(
+            Row.Fact(getString(R.string.fact_pc), peerName()),
+            Row.Fact(getString(R.string.fact_was_on), linkText(long = true)),
+            Row.Fact(getString(R.string.fact_trying), getString(R.string.trying, (AUTO_CONNECT_WINDOW_MS / 1000).toString())),
+        )
+        Side.KEYS, Side.NONE -> emptyList()
+    }
+
+    private fun showRows(model: List<Row>) {
+        if (model == rowsShown) return
+        rowsShown = model
+        rows.removeAllViews()
+        for (row in model) {
+            when (row) {
+                is Row.Pc -> {
+                    val view = layoutInflater.inflate(R.layout.row_pc, rows, false)
+                    view.findViewById<TextView>(R.id.pc_name).text = row.pc.name
+                    view.findViewById<TextView>(R.id.pc_address).text = Screens.address(row.pc.address, row.pc.port)
+                    view.findViewById<TextView>(R.id.pc_state)
+                        .setText(if (row.paired) R.string.pc_paired else R.string.pc_unpaired)
+                    view.setOnClickListener { connectTo(row.pc.target, row.pc.name) }
+                    rows.addView(view)
+                }
+                is Row.Fact -> {
+                    val view = layoutInflater.inflate(R.layout.row_fact, rows, false)
+                    view.findViewById<TextView>(R.id.fact_key).text = row.key
+                    view.findViewById<TextView>(R.id.fact_value).text = row.value
+                    rows.addView(view)
+                }
+            }
+        }
+    }
+
+    /** The six places, the next one marked; the digit keys greyed out while the PC refuses every code. */
+    private fun showCode(entry: CodeEntry) {
+        for ((i, place) in places.withIndex()) {
+            place.text = entry.digits.getOrNull(i)?.toString() ?: ""
+            place.isActivated = i == entry.next
+        }
+        for (key in digitKeys) {
+            key.isEnabled = !entry.locked
+            key.alpha = if (entry.locked) 0.35f else 1f
+        }
+    }
+
+    /** The code's six places (grouped 3 + 3) and the twelve keys, made once. */
+    private fun buildCodeViews() {
+        val gap = resources.getDimensionPixelSize(R.dimen.place_gap)
+        val groupGap = resources.getDimensionPixelSize(R.dimen.place_group_gap)
+        for (i in 0 until CodeEntry.LENGTH) {
+            val place = layoutInflater.inflate(R.layout.place, codeRow, false) as TextView
+            (place.layoutParams as LinearLayout.LayoutParams).marginStart = when (i) {
+                0 -> 0
+                CodeEntry.LENGTH / 2 -> gap + groupGap
+                else -> gap
+            }
+            codeRow.addView(place)
+            places += place
+        }
+        val keyGap = resources.getDimensionPixelSize(R.dimen.key_gap)
+        for ((r, keys) in listOf("123", "456", "789", " 0<").withIndex()) {
+            val row = LinearLayout(this)
+            // Not by their text's baseline: Delete is set smaller than the digits.
+            row.isBaselineAligned = false
+            for ((c, k) in keys.withIndex()) {
+                val key = layoutInflater.inflate(if (k == '<') R.layout.key_quiet else R.layout.key, row, false) as Button
+                (key.layoutParams as LinearLayout.LayoutParams).marginStart = if (c == 0) 0 else keyGap
+                when (k) {
+                    ' ' -> key.visibility = View.INVISIBLE
+                    '<' -> {
+                        key.setText(R.string.key_delete)
+                        key.setOnClickListener { deleteDigit() }
+                    }
+                    else -> {
+                        key.text = k.toString()
+                        key.setOnClickListener { typeDigit(k) }
+                        digitKeys += key
+                    }
+                }
+                row.addView(key)
+            }
+            pad.addView(
+                row,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = if (r == 0) 0 else keyGap
+                },
+            )
+        }
+    }
+
+    /**
+     * The sentence's lines are set closer than the font's own height, as on the
+     * mock. Android only does that between lines, so the room the font keeps
+     * above the first line and below the last is taken off here.
+     */
+    private fun trimSentence() {
+        val metrics = sentence.paint.fontMetrics
+        val spare = ((metrics.descent - metrics.ascent - sentence.lineHeight) / 2).roundToInt().coerceAtLeast(0)
+        val params = sentenceRow.layoutParams as LinearLayout.LayoutParams
+        if (params.topMargin != -spare || params.bottomMargin != -spare) {
+            params.topMargin = -spare
+            params.bottomMargin = -spare
+            sentenceRow.layoutParams = params
+        }
+    }
+
+    /** The square before the sentence: 0.3 em, sitting 0.14 em above the first line's baseline, as on the mock. */
+    private fun placeDot(kind: Dot) {
+        if (kind == Dot.NONE) {
+            dot.visibility = View.GONE
+            return
+        }
+        val em = sentence.textSize
+        val size = (0.3f * em).roundToInt()
+        dot.layoutParams = LinearLayout.LayoutParams(size, size).apply {
+            topMargin = (-sentence.paint.fontMetrics.ascent - 0.44f * em).roundToInt().coerceAtLeast(0)
+            marginEnd = (0.38f * em).roundToInt()
+        }
+        dot.setBackgroundResource(if (kind == Dot.WARN) R.drawable.dot_warn else R.drawable.dot_wait)
+        dot.visibility = View.VISIBLE
+    }
+
+    /** The square fades in and out while connecting, unless the user has turned animations off. */
+    private fun blink(on: Boolean) {
+        if (!on) {
+            dot.clearAnimation()
+        } else if (dot.animation == null && ValueAnimator.areAnimatorsEnabled()) {
+            dot.startAnimation(
+                AlphaAnimation(1f, 0.25f).apply {
+                    duration = 600
+                    interpolator = AccelerateDecelerateInterpolator()
+                    repeatMode = Animation.REVERSE
+                    repeatCount = Animation.INFINITE
+                },
+            )
+        }
+    }
+
+    /** The corner of every view: what this device tells the PC about itself. */
+    private fun showSelf() {
+        val me = self()
+        meKind.text = getString(R.string.this_device, kind())
+        meName.text = me.name
+        meSize.text = getString(R.string.me_size, sizeText(me.width, me.height), me.fps.toString())
+    }
+
+    /** Tapping the picture shows or hides the overlay. */
+    private fun toggleHud() {
+        if (!picture) return
+        val open = hud.visibility != View.VISIBLE
+        if (open) fillHud()
+        hud.visibility = if (open) View.VISIBLE else View.GONE
+        Log.i(TAG, if (open) "showing hud" else "showing streaming: the overlay is closed")
+    }
+
+    private fun fillHud() {
+        hudName.text = peerName()
+        val link = linkText(long = false)
+        hudLink.text = streamSize?.let { getString(R.string.joined, link, sizeText(it.first, it.second)) } ?: link
+    }
+
+    private fun hideKeyboard() {
+        hostField.clearFocus()
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(root.windowToken, 0)
+    }
+
+    /** The PC's name, or its address until it has said its name. */
+    private fun peerName(): String = peer?.let { it.name ?: Screens.address(it.host, it.port) } ?: getString(R.string.fact_pc)
+
+    /** A connection to this device's own loopback address goes through the cable (the PC's `adb reverse`). */
+    private fun linkText(long: Boolean): String = getString(
+        when {
+            peer?.let { Screens.isLoopback(it.host) } != true -> R.string.link_wifi
+            long -> R.string.link_usb_cable
+            else -> R.string.link_usb
+        },
+    )
+
+    private fun sizeText(width: Int, height: Int): String = getString(R.string.size, width.toString(), height.toString())
+
+    private fun kind(): String = getString(
+        if (Screens.isPhone(resources.configuration.smallestScreenWidthDp)) R.string.kind_phone else R.string.kind_tablet,
+    )
+
+    // ---- the log ----
+
+    /** One line per view change: "showing <view>: <why>". */
+    private fun logShowing(look: Look) {
+        val why = when (look.screen) {
+            Screen.SEARCHING -> null
+            Screen.FOUND -> "${found.size} PC(s)"
+            Screen.CONNECTING -> peer?.let { (it.name?.plus(" at ") ?: "") + "${it.host}:${it.port}" }
+            Screen.STREAMING -> streamSize?.let { "${it.first}x${it.second}" }
+            Screen.PAIR -> pairing?.reason
+            Screen.DROPPED -> (notice as? Notice.Dropped)?.let {
+                it.error + if (look.line == Line.LOOKING_AGAIN) "" else " (no longer looking for it, ${found.size} PC(s))"
+            }
+            Screen.CLOSED -> (notice as? Notice.Closed)?.reason
+            Screen.ERROR -> (notice as? Notice.Failed)?.error
+        }
+        val text = "showing ${look.screen.label}" + if (why != null) ": $why" else ""
+        if (text == showing) return
+        showing = text
+        Log.i(TAG, text)
+    }
+
+    /** Says once whether the font and its axes took, and which of the two size sets is in use. */
+    private fun logLook() {
+        val font = try {
+            resources.getFont(R.font.mona_sans)
+        } catch (e: Resources.NotFoundException) {
+            Log.w(TAG, "font: Mona Sans did not load; text is in the platform's sans", e)
+            null
+        }
+        if (font != null) {
+            val axes = sentence.fontVariationSettings
+            if (axes != null) {
+                Log.i(TAG, "font: Mona Sans loaded, the sentence is set with $axes")
+            } else {
+                Log.w(TAG, "font: Mona Sans loaded, but its width and weight were not applied to the sentence")
+            }
+        }
+        val config = resources.configuration
+        Log.i(
+            TAG,
+            "screen: ${config.screenWidthDp}x${config.screenHeightDp} dp, shortest side ${config.smallestScreenWidthDp} dp, " +
+                (if (resources.getBoolean(R.bool.tall_sizes)) "tablet" else "phone") + " sizes",
+        )
     }
 
     companion object {
