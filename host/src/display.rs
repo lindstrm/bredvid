@@ -312,7 +312,9 @@ fn edid(instance_id: &str) -> Option<Vec<u8>> {
     let key = HSTRING::from(format!(
         r"SYSTEM\CurrentControlSet\Enum\{instance_id}\Device Parameters"
     ));
-    let mut buf = vec![0u8; 512];
+    // Room for 31 extension blocks: a smaller buffer than the stored EDID
+    // makes the read fail outright. Only the base block is used.
+    let mut buf = vec![0u8; 4096];
     let mut len = buf.len() as u32;
     let r = unsafe {
         RegGetValueW(

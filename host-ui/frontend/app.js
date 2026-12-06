@@ -501,7 +501,11 @@
     refresh();
   }
   document.addEventListener("pointerup", drop);
-  document.addEventListener("pointercancel", drop);
+  // A cancelled gesture puts the display back instead of moving it.
+  document.addEventListener("pointercancel", () => {
+    if (drag) drag.moved = false;
+    drop();
+  });
 
   // Two or more devices: a line each, with its own Disconnect.
   function manyHTML(s, h1, err) {
