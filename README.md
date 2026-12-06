@@ -11,6 +11,7 @@ Virtual Display Driver ──> bredvid-host (Desktop Duplication + the GPU's H.2
 - `host/`: Rust, no ffmpeg. Finds the virtual monitor, captures it with Desktop Duplication, converts and encodes it on the GPU (Media Foundation), and streams H.264 to one client at a time (a new connection takes over).
 - `host-ui/`: Bredvid for Windows, the tray app (`bredvid.exe`, Tauri 2) around the host library.
 - `android/`: Kotlin, no dependencies. Decodes the stream full-screen with low-latency MediaCodec.
+- `web/`: the project's web page. Static files, no build step; preview it with `python3 -m http.server --directory web`. The two window screenshots in `web/img/` are `host-ui/frontend` opened as `index.html?fixture=streaming` at 1000×780 (2x scale), once dark and once light. Capture them from a copy whose `fixtures/streaming.json` has the PC's name and address replaced (`STUDY-PC`, `192.168.1.10`), so the real ones aren't published.
 - Wire protocol: [`host/src/protocol.rs`](host/src/protocol.rs); pairing rules: [`host/src/pairing.rs`](host/src/pairing.rs).
 
 ## Windows host

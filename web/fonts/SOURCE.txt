@@ -1,0 +1,15 @@
+MonaSans-variable.woff2: Mona Sans, variable (width 75–125 %, weight 200–900),
+the Latin subset as served by Google Fonts, unmodified (the same file as
+host-ui/frontend/fonts/MonaSans-variable.woff2).
+
+Copyright 2022 The Mona Sans Project Authors (https://github.com/github/mona-sans).
+Licensed under the SIL Open Font License 1.1: see MonaSans-OFL.txt, fetched from
+https://raw.githubusercontent.com/github/mona-sans/main/OFL.txt
+
+
+FamiljenGrotesk-variable.woff2: Familjen Grotesk, variable (weight 400–700),
+the Latin subset as served by Google Fonts, unmodified.
+
+Copyright 2021 The Familjen Grotesk Project Authors (https://github.com/Familjen-Sthlm/Familjen-Grotesk).
+Licensed under the SIL Open Font License 1.1: see FamiljenGrotesk-OFL.txt, fetched from
+https://raw.githubusercontent.com/google/fonts/main/ofl/familjengrotesk/OFL.txt
