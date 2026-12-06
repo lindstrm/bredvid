@@ -328,7 +328,59 @@ fn named_ring_reply_and_names() {
     );
     // One backslash, the namespace's: the rest of a kernel object name may not hold one.
     assert_eq!(name(RingObject::Texture(0)).matches('\\').count(), 1);
-    assert!(RING_OBJECT_SDDL.starts_with("D:P(") && RING_OBJECT_SDDL.contains(";;;IU)"));
+}
+
+#[test]
+fn ring_sddl_admits_system_and_the_requesting_user_only() {
+    let user = "S-1-5-21-1004336348-1177238915-682003330-1001";
+    assert_eq!(
+        ring_object_sddl(user).as_deref(),
+        Some("D:P(A;;GA;;;SY)(A;;GRGWGX;;;S-1-5-21-1004336348-1177238915-682003330-1001)")
+    );
+    // A Microsoft Entra ID account (authority 12) and SYSTEM itself are SIDs too.
+    let entra = "S-1-12-1-2933642020-1272842449-3519746723-1386054436";
+    assert_eq!(
+        ring_object_sddl(entra),
+        Some(alloc::format!("D:P(A;;GA;;;SY)(A;;GRGWGX;;;{entra})"))
+    );
+    assert!(ring_object_sddl("S-1-5-18").is_some());
+    let sddl = ring_object_sddl(user).unwrap();
+    // Protected, two ACEs, and neither every interactive user nor administrators.
+    assert!(sddl.starts_with("D:P("));
+    assert_eq!(sddl.matches("(A;;").count(), 2);
+    for wide in [";;;IU)", ";;;BA)", ";;;WD)", ";;;AU)", ";;;BU)"] {
+        assert!(!sddl.contains(wide), "{sddl} grants {wide}");
+    }
+}
+
+#[test]
+fn ring_sddl_refuses_anything_but_a_sid() {
+    for bad in [
+        "",
+        "IU",
+        "WD",
+        "BA",
+        "S-1-5",
+        "S-1-",
+        "S-1-5-",
+        "S-1--5-18",
+        "S-1-5--18",
+        "s-1-5-18",
+        "S-2-5-18",
+        "S-1-5-18 ",
+        " S-1-5-18",
+        "S-1-0x5-18",
+        "S-1-5-21-1)(A;;GA;;;WD",
+        "S-1-5-21-1;WD",
+        "S-1-5-12345678901",
+        "S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15-16",
+    ] {
+        assert!(!is_sid_string(bad), "{bad:?} passed as a SID");
+        assert_eq!(ring_object_sddl(bad), None, "{bad:?}");
+    }
+    // 15 sub-authorities is the most a SID holds; 10 digits the most a 32-bit one needs.
+    assert!(is_sid_string("S-1-5-1-2-3-4-5-6-7-8-9-10-11-12-13-14-15"));
+    assert!(is_sid_string("S-1-5-4294967295"));
 }
 
 #[test]

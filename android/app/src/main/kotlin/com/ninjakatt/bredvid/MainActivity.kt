@@ -232,13 +232,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         scanner = Thread({
             while (scanning) {
                 // The cable first: a PC over USB beats the same PC over Wi-Fi, and
-                // pairs by itself. Only while connecting by itself, since each probe
-                // shows up in the PC's log as a short visit.
+                // pairs by itself. While connecting by itself it's taken straight
+                // away; otherwise it heads the list, so USB can be picked by hand.
+                // The PC doesn't log these probes (they hang up before HELLO).
                 val autoConnecting = SystemClock.elapsedRealtime() < autoConnectUntil
                 var usb: FoundPc? = null
                 val found = try {
-                    usb = if (autoConnecting) Discovery.probeUsb() else null
-                    if (usb != null) emptyList() else Discovery.scan()
+                    usb = Discovery.probeUsb()
+                    if (usb != null && autoConnecting) emptyList() else Discovery.scan()
                 } catch (e: Exception) {
                     // Discovery must never take the app down; the IP field still works.
                     Log.w(TAG, "discovery failed", e)
@@ -273,7 +274,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
             connectTo(found[0].target, found[0].name)
             return
         }
-        this.found = found
+        this.found = listOfNotNull(usb) + found
         show()
     }
 
@@ -707,7 +708,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
                 Row.Fact(getString(R.string.hint_wifi), getString(R.string.hint_wifi_do)),
             )
         } else {
-            found.map { Row.Pc(it, it.id.isNotEmpty() && prefs.contains(secretKey(it.id))) }
+            // Over the cable the PC trusts the loopback peer and pairs without a code.
+            found.map {
+                Row.Pc(it, Screens.isLoopback(it.address) || (it.id.isNotEmpty() && prefs.contains(secretKey(it.id))))
+            }
         }
 
     private fun connectingFacts(): List<Row> {
@@ -743,7 +747,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
                 is Row.Pc -> {
                     val view = layoutInflater.inflate(R.layout.row_pc, rows, false)
                     view.findViewById<TextView>(R.id.pc_name).text = row.pc.name
-                    view.findViewById<TextView>(R.id.pc_address).text = Screens.address(row.pc.address, row.pc.port)
+                    view.findViewById<TextView>(R.id.pc_address).text =
+                        if (Screens.isLoopback(row.pc.address)) getString(R.string.link_usb_cable)
+                        else Screens.address(row.pc.address, row.pc.port)
                     view.findViewById<TextView>(R.id.pc_state)
                         .setText(if (row.paired) R.string.pc_paired else R.string.pc_unpaired)
                     view.setOnClickListener { connectTo(row.pc.target, row.pc.name) }

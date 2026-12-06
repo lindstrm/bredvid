@@ -7,8 +7,9 @@
 //! may not open WUDFHost (LocalService) with `PROCESS_DUP_HANDLE`, and may not create a
 //! section in the global namespace. The driver can do both: it runs in session 0, where
 //! `Global\` needs no privilege. It names every object after a random nonce it returns in
-//! the reply and gives each the security descriptor [`RING_OBJECT_SDDL`]. The ring logic,
-//! the header and the keyed-mutex hand-over are Rubylight's.
+//! the reply and gives each the security descriptor [`ring_object_sddl`] builds for the user
+//! who asked, whose SID the driver reads from the request itself. The ring logic, the header
+//! and the keyed-mutex hand-over are Rubylight's.
 
 use alloc::string::String;
 use core::fmt::Write as _;
@@ -16,22 +17,50 @@ use core::fmt::Write as _;
 use super::{Reader, WireError, Writer};
 use crate::{modes, ring};
 
-/// The security descriptor of every named ring object: full access for SYSTEM and
-/// administrators; read, write and execute for interactive users (the logged-in user running
-/// Bredvid's host), and no one else. Protected, so nothing is inherited.
+/// The security descriptor of a named ring's objects, for the user whose SID is `sid` (string
+/// form, `S-1-5-21-...`): full access for SYSTEM; read, write and execute for that user, and
+/// no one else. Protected, so nothing is inherited. `None` unless `sid` is a well-formed SID
+/// string ([`is_sid_string`]), so nothing but a SID can end up in the descriptor.
 ///
-/// Interactive users get no `WRITE_DAC`, `WRITE_OWNER` or `DELETE`, so nobody can rewrite an
-/// object's DACL. Each generic right maps to what the host opens with: the section's
-/// `GENERIC_READ | GENERIC_WRITE` cover `FILE_MAP_READ | FILE_MAP_WRITE`, the textures'
-/// cover `DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE`, and the event needs
+/// The driver passes the SID of the user the `IOCTL_CREATE_NAMED_RING` request came from,
+/// read from the request's own security context (`WdfRequestImpersonate`, then the thread's
+/// token), never from the request's bytes. So another logged-on user (fast user switching,
+/// RDP) can't open the objects, though `\BaseNamedObjects` lists their names. There is no
+/// administrators ACE: the requesting user's ACE covers an elevated host of the same user,
+/// and an administrator who wants the frames can take them with privileges whatever the DACL
+/// says, so the ACE would only widen the default.
+///
+/// The user gets no `WRITE_DAC`, `WRITE_OWNER` or `DELETE`, so it can't rewrite an object's
+/// DACL. Each generic right maps to what the host opens with: the section's `GENERIC_READ |
+/// GENERIC_WRITE` cover `FILE_MAP_READ | FILE_MAP_WRITE`, the textures' cover
+/// `DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE`, and the event needs
 /// `GENERIC_EXECUTE`, which is where an event's `SYNCHRONIZE` is (`GRGW` alone would fail the
-/// host's `OpenEvent`).
-///
-/// Every interactive user still qualifies, so another logged-on user (fast user switching,
-/// RDP) could open this user's ring by its name, which `\BaseNamedObjects` lists. Narrowing
-/// the ACE to the requesting user's SID (request impersonation) comes before the driver is
-/// Bredvid's default.
-pub const RING_OBJECT_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGWGX;;;IU)";
+/// host's `OpenEvent`). The driver (WUDFHost, LocalService) needs no ACE: it holds the
+/// handles it created.
+#[must_use]
+pub fn ring_object_sddl(sid: &str) -> Option<String> {
+    is_sid_string(sid).then(|| alloc::format!("D:P(A;;GA;;;SY)(A;;GRGWGX;;;{sid})"))
+}
+
+/// Whether `s` is a SID in the string form `ConvertSidToStringSid` writes: `S-1-`, the
+/// identifier authority in decimal, then 1 to 15 sub-authorities (`SID_MAX_SUB_AUTHORITIES`),
+/// each 1 to 10 decimal digits (a sub-authority is 32 bits). Only digits and dashes, so it can
+/// never close an ACE or name an SDDL alias such as `IU` or `WD`.
+#[must_use]
+pub fn is_sid_string(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("S-1-") else {
+        return false;
+    };
+    let mut parts = 0;
+    for part in rest.split('-') {
+        if part.is_empty() || part.len() > 10 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        parts += 1;
+    }
+    // The authority and at least one sub-authority.
+    (2..=16).contains(&parts)
+}
 
 /// Name prefix of every named ring object.
 pub const RING_OBJECT_PREFIX: &str = "Global\\BredvidDisplay-";

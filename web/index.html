@@ -146,9 +146,10 @@
       <h2 id="h-fine">Fine print</h2>
       <dl>
         <div><dt>Picture</dt><dd>H.264 from your graphics card's own encoder. Frames are sent only when the screen changes: about 19 Mbit/s while things move and 0.2 when nothing does, measured from an RTX 4070 SUPER to a Galaxy Tab S6 at 2560×1600 and 60 fps.</dd></div>
-        <div><dt>PC</dt><dd>Windows 10 or later. One installer sets up the app, the virtual display driver and USB support. It isn't code-signed yet, so Windows SmartScreen asks first: choose More info, then Run anyway.</dd></div>
+        <div><dt>PC</dt><dd>Windows 11 23H2 or later. One installer sets up the app, Bredvid's own display driver and USB support. It signs the driver with a certificate it makes on your PC, which Smart App Control and S mode don't accept. The installer isn't code-signed yet, so Windows SmartScreen asks first: choose More info, then Run anyway.</dd></div>
+        <div><dt>Video</dt><dd>Films and streams play on the tablet too, protected ones like F1 TV in Edge included: the picture comes straight from Bredvid's display driver, not from a screen capture, which Windows blacks out for them.</dd></div>
         <div><dt>Tablet or phone</dt><dd>Android 11 or later. Tested on a Galaxy Tab S6 and a Pixel 10 Pro.</dd></div>
-        <div><dt>Several at once</dt><dd>Up to four devices, each showing a display of its own.</dd></div>
+        <div><dt>Several at once</dt><dd>Up to four devices. Each gets a display of its own at its own resolution when it connects, which goes away when it leaves, and Windows puts it back where you left it.</dd></div>
         <div><dt>Not yet</dt><dd>Touch and pen input, and a Linux host. Both are planned.</dd></div>
       </dl>
     </section>
@@ -160,7 +161,7 @@
           <a class="btn pri" href="https://github.com/lindstrm/bredvid/releases/latest">Download for Windows</a>
           <a class="btn" href="https://github.com/lindstrm/bredvid/releases/latest">Android app (APK)</a>
         </div>
-        <p class="needs">Windows 10 or later · Android 11 or later</p>
+        <p class="needs">Windows 11 23H2 or later · Android 11 or later</p>
       </div>
     </section>
   </main>

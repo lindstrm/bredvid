@@ -20,7 +20,9 @@ use tauri_plugin_autostart::ManagerExt;
 
 const WINDOW: &str = "main";
 const TRAY: &str = "main";
-const VDD_RELEASES: &str = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases";
+/// The README's section on the display driver: what it needs, why Setup may
+/// not be able to install it.
+const DRIVER_HELP: &str = "https://github.com/lindstrm/bredvid#the-display-driver";
 /// While the port is taken (say, by a console bredvid-host), try again this often.
 const RETRY_BIND: Duration = Duration::from_secs(5);
 /// Re-check displays, devices and the pending code this often.
@@ -133,6 +135,7 @@ impl Shared {
         status::build(Parts {
             host: identity::host_info(self.port),
             server_error,
+            driver_found: bredvid_host::idd::installed(),
             outputs: &outputs,
             sessions,
             last_end,
@@ -181,7 +184,7 @@ pub fn run() {
             set_settings,
             open_display_settings,
             open_log,
-            open_vdd_page,
+            open_driver_help,
             quit
         ])
         .on_window_event(|window, event| {
@@ -320,13 +323,11 @@ fn start_server(app: AppHandle, shared: Arc<Shared>) {
     });
 }
 
-/// Settings the server reads per session (bitrate, fps, resolution
-/// matching), and the USB switch.
+/// Settings the server reads per session (bitrate, fps), and the USB switch.
 fn apply(control: &Control, s: &Settings) {
     control.set_settings(StreamSettings {
         bitrate_kbps: s.bitrate_kbps,
         fps: s.fps,
-        match_resolution: s.match_resolution,
     });
     control.set_usb_enabled(s.connect_on_usb);
 }
@@ -592,8 +593,8 @@ fn open_log(shared: State<'_, Arc<Shared>>) -> Result<(), String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn open_vdd_page() -> Result<(), String> {
-    shell_open(VDD_RELEASES)
+fn open_driver_help() -> Result<(), String> {
+    shell_open(DRIVER_HELP)
 }
 
 #[tauri::command(rename_all = "snake_case")]

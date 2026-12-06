@@ -1,18 +1,15 @@
 {
   "host": {
-    "name": "JOCKE-PC",
+    "name": "STUDY-PC",
     "addresses": [
-      "10.0.1.176"
+      "192.168.1.10"
     ],
     "port": 7373,
     "version": "0.1.0"
   },
   "server_error": null,
   "driver": {
-    "found": true,
-    "device_name": "\\\\.\\DISPLAY11",
-    "width": 2560,
-    "height": 1600
+    "found": true
   },
   "displays": [
     {
@@ -36,17 +33,6 @@
       "height": 1440,
       "primary": false,
       "is_virtual": false
-    },
-    {
-      "index": 3,
-      "name": "",
-      "device_name": "\\\\.\\DISPLAY11",
-      "x": 5120,
-      "y": 0,
-      "width": 2560,
-      "height": 1600,
-      "primary": false,
-      "is_virtual": true
     }
   ],
   "sessions": [],
@@ -76,8 +62,7 @@
     "bitrate_kbps": 20000,
     "fps": 0,
     "connect_on_usb": true,
-    "start_with_windows": false,
-    "match_resolution": true
+    "start_with_windows": false
   },
-  "log_path": "C:\\Users\\jocke\\AppData\\Roaming\\Bredvid\\bredvid.log"
+  "log_path": "C:\\Users\\study\\AppData\\Roaming\\Bredvid\\bredvid.log"
 }

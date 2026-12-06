@@ -1,4 +1,5 @@
-# Installs Bredvid's display driver package on this PC. Run it elevated.
+# Installs Bredvid's display driver package on this PC. Run it elevated; Bredvid Setup runs it
+# (hidden, with -InstallerBestEffort) from the driver folder it installs.
 # Bredvid's copy of Rubylight's install-local.ps1 by Ramazan Kara (MIT OR Apache-2.0); the
 # logic is Rubylight's, the names and messages are Bredvid's.
 #
@@ -19,13 +20,17 @@
 # rolled back.
 #
 # -Uninstall removes the device, the packages and the certificate this script added.
+# -InstallerBestEffort reports a refusal as one DRIVER_UNSUPPORTED line and a failure as one
+# DRIVER_FAILED line instead of an error, as the Sunshine driver's install.ps1 does: Bredvid
+# Setup quotes that line and finishes anyway.
 param(
     # The folder with bredvid_display.inf/.dll/.cat: this script's own in the GitHub
     # Actions artifact, target\package in the source tree.
     [string] $Package = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'bredvid_display.inf')) { $PSScriptRoot } else { Join-Path $PSScriptRoot 'target\package' }),
     # Creates the root device; the artifact carries it next to this script.
     [string] $NefConc = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'nefconc.exe')) { Join-Path $PSScriptRoot 'nefconc.exe' }),
-    [switch] $Uninstall
+    [switch] $Uninstall,
+    [switch] $InstallerBestEffort
 )
 $ErrorActionPreference = 'Stop'
 $hardwareId = 'Root\BredvidDisplay'
@@ -67,7 +72,9 @@ function Get-Device {
     Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains $hardwareId }
 }
 function Invoke-Checked([string] $exe, [string[]] $arguments, [int[]] $ok = @(0)) {
-    & $exe @arguments | Out-Host
+    # Write-Host, not Out-Host: the information stream reaches a caller that redirects *>
+    # (Bredvid Setup copies it into its log); Out-Host goes only to a console.
+    & $exe @arguments | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -notin $ok) { throw "$(Split-Path -Leaf $exe) $($arguments -join ' ') failed with exit code $LASTEXITCODE" }
 }
 # pnputil, where 3010 means done once Windows restarts.
@@ -120,14 +127,14 @@ function Protect-Catalog([string] $catalog) {
 function Get-Refusal {
     $policy = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
     if ($policy.VerifiedAndReputablePolicyState -eq 1) {
-        return 'Smart App Control is on, and it refuses a display driver signed on this PC, so Bredvid keeps using the Virtual Display Driver. A signed Bredvid release could install it. Turning Smart App Control off (Windows Security, App and browser control) and running this script again installs it now, but Windows cannot turn Smart App Control back on without a reset.'
+        return 'Smart App Control is on, and it refuses a display driver signed on this PC, so Bredvid cannot add displays here. Turning Smart App Control off (Windows Security, App and browser control) and running Bredvid Setup again installs it, but Windows cannot turn Smart App Control back on without a reset.'
     }
     if ($policy.SkuPolicyRequired -eq 1) {
-        return 'Windows runs in S mode, which refuses a display driver signed on this PC, so Bredvid keeps using the Virtual Display Driver. Switching out of S mode (free, in the Microsoft Store) and running this script again installs it.'
+        return 'Windows runs in S mode, which refuses a display driver signed on this PC, so Bredvid cannot add displays here. Switching out of S mode (free, in the Microsoft Store) and running Bredvid Setup again installs it.'
     }
     $guard = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue
     if ($guard.UsermodeCodeIntegrityPolicyEnforcementStatus -eq 2) {
-        return 'An App Control policy on this PC refuses a display driver signed on this PC, so Bredvid keeps using the Virtual Display Driver. Ask whoever manages this PC to allow Bredvid''s display driver, then run this script again.'
+        return 'An App Control policy on this PC refuses a display driver signed on this PC, so Bredvid cannot add displays here. Ask whoever manages this PC to allow Bredvid''s display driver, then run Bredvid Setup again.'
     }
 }
 # Remove the device, every package and the certificate a recorded install added.
@@ -149,6 +156,7 @@ function Install-Package {
     }
     $build = Get-WindowsBuild
     if ($null -ne $build -and $build -lt $minBuild) {
+        $script:refused = $true
         throw "Bredvid's display driver requires Windows 11 23H2 or later (IddCx 1.10, build $minBuild; this PC is on build $build)."
     }
 
@@ -160,6 +168,7 @@ function Install-Package {
         # Before any certificate is made. An earlier install (Smart App Control can be on
         # since) leaves no device that cannot load behind.
         if ($recorded -or (Get-Device) -or (Get-Packages)) { Remove-Install $recorded }
+        $script:refused = $true
         throw $refusal
     }
     $work = Join-Path ([IO.Path]::GetTempPath()) "bredvid-display-$([guid]::NewGuid())"
@@ -209,7 +218,7 @@ function Install-Package {
         # A device that cannot start (a policy this script did not recognise refused the
         # driver) counts as a failed install: nothing half-installed stays.
         $device = @(Get-Device)[0]
-        $device | Format-List InstanceId, Status, Problem | Out-Host
+        $device | Format-List InstanceId, Status, Problem | Out-String | Write-Host
         if (-not $addRestart -and (-not $device -or $device.Status -ne 'OK')) {
             throw "Windows did not start the display driver ($($device.Status), problem $($device.Problem))"
         }
@@ -241,6 +250,13 @@ function Install-Package {
 
 try {
     Install-Package
+} catch {
+    if (-not $InstallerBestEffort) { throw }
+    # One line Setup can quote. The innermost message names the failed step.
+    $reason = $_.Exception
+    while ($reason.InnerException) { $reason = $reason.InnerException }
+    $kind = if ($script:refused) { 'DRIVER_UNSUPPORTED' } else { 'DRIVER_FAILED' }
+    Write-Output "${kind}: $($reason.Message -replace '\s+', ' ')"
 } finally {
     # Also after a failure: what pnputil did may still need the restart.
     if ($script:restart) { Write-Output 'RESTART_REQUIRED' }

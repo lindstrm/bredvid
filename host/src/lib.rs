@@ -1,4 +1,3 @@
-pub mod assign;
 pub mod cursor;
 pub mod discovery;
 pub mod display;
@@ -12,7 +11,6 @@ pub mod pairing;
 pub mod protocol;
 pub mod server;
 pub mod usb;
-pub mod vdd;
 
 #[cfg(windows)]
 pub mod capture;

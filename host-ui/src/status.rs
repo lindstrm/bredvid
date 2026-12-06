@@ -19,11 +19,11 @@ pub struct Status {
     pub driver: Driver,
     /// Every display Windows has, in DXGI order.
     pub displays: Vec<Display>,
-    /// The devices streaming now, in the order they started; each shows its
-    /// own virtual display (`SessionInfo::display`).
+    /// The devices streaming now, in the order they started; each shows the
+    /// display Bredvid's driver made for it (`SessionInfo::display`).
     pub sessions: Vec<SessionInfo>,
     /// How the last session ended (also one that never got to stream, e.g.
-    /// no virtual display), or null.
+    /// no display driver), or null.
     pub last_end: Option<LastEnd>,
     /// Paired devices, most recently seen first.
     pub devices: Vec<Device>,
@@ -34,15 +34,13 @@ pub struct Status {
     pub log_path: String,
 }
 
-/// The Virtual Display Driver's first display (the first `MTT1337` monitor);
-/// `displays` lists them all (`is_virtual`).
+/// Bredvid's display driver. It makes a display for each device while it's
+/// connected, so there's none to show while nobody is (`displays` has the
+/// ones it made, `is_virtual`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Driver {
+    /// Installed and running (its control interface is there).
     pub found: bool,
-    /// e.g. `\\.\DISPLAY11`; empty if not found.
-    pub device_name: String,
-    pub width: u32,
-    pub height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +56,7 @@ pub struct Display {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
-    /// A Virtual Display Driver monitor (where the tablet's picture comes from).
+    /// A display Bredvid's driver made for a connected device (EDID `BVD0001`).
     pub is_virtual: bool,
 }
 
@@ -103,6 +101,8 @@ pub struct LastEnd {
 pub struct Parts<'a> {
     pub host: HostInfo,
     pub server_error: Option<String>,
+    /// [`bredvid_host::idd::installed`].
+    pub driver_found: bool,
     pub outputs: &'a [Output],
     pub sessions: Vec<SessionInfo>,
     pub last_end: Option<LastEnd>,
@@ -113,17 +113,9 @@ pub struct Parts<'a> {
 }
 
 pub fn build(p: Parts) -> Status {
-    let driver = p
-        .outputs
-        .iter()
-        .find(|o| o.is_virtual())
-        .map(|o| Driver {
-            found: true,
-            device_name: o.device_name.clone(),
-            width: o.width,
-            height: o.height,
-        })
-        .unwrap_or_default();
+    let driver = Driver {
+        found: p.driver_found,
+    };
     let displays = p
         .outputs
         .iter()
@@ -137,7 +129,7 @@ pub fn build(p: Parts) -> Status {
             width: o.width,
             height: o.height,
             primary: o.primary,
-            is_virtual: o.is_virtual(),
+            is_virtual: o.is_bredvid(),
         })
         .collect();
     let devices = p
@@ -151,8 +143,8 @@ pub fn build(p: Parts) -> Status {
             last_seen: d.last_seen,
         })
         .collect();
-    // A driver reload (another device's display being added) can rename a
-    // streaming display; its ID stays, so the desk keeps finding it.
+    // Windows can renumber a streaming display (\\.\DISPLAYn); its monitor
+    // ID stays, so the desk keeps finding it.
     let mut sessions = p.sessions;
     for s in &mut sessions {
         if let Some(o) = s
@@ -185,15 +177,11 @@ pub enum TrayLook {
     Warning,
 }
 
-/// Whether a session shows its display at the device's own size (the test
-/// pattern always does).
-pub fn fits(s: &SessionInfo) -> bool {
-    s.display.is_none() || (s.width, s.height) == (s.client_width, s.client_height)
-}
-
 /// The tray's status line and icon: "Galaxy Tab S6 · USB · 60 fps",
-/// "2 devices · Galaxy Tab S6, Pixel 10 Pro", "Galaxy Tab S6 · wrong size",
-/// "No virtual display", "Waiting for a device".
+/// "2 devices · Galaxy Tab S6, Pixel 10 Pro", "No display driver",
+/// "Waiting for a device". (Every display is made at its device's size, so
+/// there's no wrong-size line any more: if Windows shows it at another size,
+/// the session ends with a message saying so.)
 pub fn tray_line(s: &Status) -> (String, TrayLook) {
     if let Some(err) = &s.server_error {
         let short = if err.contains("in use") {
@@ -202,17 +190,6 @@ pub fn tray_line(s: &Status) -> (String, TrayLook) {
             "Not running".to_string()
         };
         return (format!("{short} · open Bredvid"), TrayLook::Warning);
-    }
-    let wrong: Vec<&SessionInfo> = s.sessions.iter().filter(|x| !fits(x)).collect();
-    match wrong[..] {
-        [] => {}
-        [one] => return (format!("{} · wrong size", one.device), TrayLook::Warning),
-        _ => {
-            return (
-                format!("{} devices · wrong size", wrong.len()),
-                TrayLook::Warning,
-            );
-        }
     }
     match &s.sessions[..] {
         [] => {}
@@ -235,7 +212,7 @@ pub fn tray_line(s: &Status) -> (String, TrayLook) {
         }
     }
     if !s.driver.found {
-        return ("No virtual display".into(), TrayLook::Warning);
+        return ("No display driver".into(), TrayLook::Warning);
     }
     if let Some(code) = &s.pending_code {
         return (
@@ -254,7 +231,7 @@ mod tests {
     const FIXTURES: [&str; 7] = [
         "streaming",
         "two-devices",
-        "mismatch",
+        "wrong-size",
         "waiting",
         "nodriver",
         "pairing",
@@ -300,9 +277,9 @@ mod tests {
             [
                 "streaming: Galaxy Tab S6 · USB · 60 fps (Streaming)",
                 "two-devices: 2 devices · Galaxy Tab S6, Pixel 10 Pro (Streaming)",
-                "mismatch: Galaxy Tab S6 · wrong size (Warning)",
+                "wrong-size: Waiting for a device (Idle)",
                 "waiting: Waiting for a device (Idle)",
-                "nodriver: No virtual display (Warning)",
+                "nodriver: No display driver (Warning)",
                 "pairing: Pixel 10 Pro wants to pair: 482913 (Idle)",
                 "port-in-use: Port in use · open Bredvid (Warning)",
             ]
@@ -317,7 +294,12 @@ mod tests {
             adapter_name: "NVIDIA GeForce RTX 4070 SUPER".into(),
             device_name: format!("\\\\.\\DISPLAY{}", n + 1),
             monitor_id: format!("MONITOR\\{id}\\{{4d36e96e}}\\0001"),
-            name: if id == "MTT1337" { "" } else { "LG ULTRAGEAR" }.into(),
+            name: if id == "GSM5B7F" {
+                "LG ULTRAGEAR"
+            } else {
+                "Bredvid"
+            }
+            .into(),
             x,
             y: 0,
             width: w,
@@ -327,7 +309,9 @@ mod tests {
         let outputs = [
             out(0, "GSM5B7F", 0, 2560, 1440),
             out(1, "GSM5B7F", 2560, 2560, 1440),
-            out(2, "MTT1337", 5120, 2560, 1600),
+            out(2, "BVD0001", 5120, 2560, 1600),
+            // Someone's own Virtual Display Driver display: just a display.
+            out(3, "MTT1337", 7680, 1920, 1080),
         ];
         let device = |id: &str| PairedDevice {
             device_id: id.into(),
@@ -336,29 +320,24 @@ mod tests {
             last_seen: 2,
         };
         let mut sessions = fixture("streaming").1.sessions;
-        // Renamed by a driver reload: found again by its monitor ID.
+        // Renumbered by Windows: found again by its monitor ID.
         sessions[0].display = Some("\\\\.\\DISPLAY11".into());
         sessions[0].display_id = Some(outputs[2].monitor_id.clone());
-        let status = build(Parts {
+        let tab_id = sessions[0].device_id.clone();
+        let parts = |outputs, sessions, driver_found| Parts {
             host: fixture("streaming").1.host,
             server_error: None,
-            outputs: &outputs,
-            sessions: sessions.clone(),
+            driver_found,
+            outputs,
+            sessions,
             last_end: None,
-            devices: vec![device(&sessions[0].device_id), device("other")],
+            devices: vec![device(&tab_id), device("other")],
             pending_code: None,
             settings: Settings::default(),
             log_path: "bredvid.log".into(),
-        });
-        assert_eq!(
-            status.driver,
-            Driver {
-                found: true,
-                device_name: "\\\\.\\DISPLAY3".into(),
-                width: 2560,
-                height: 1600
-            }
-        );
+        };
+        let status = build(parts(&outputs, sessions.clone(), true));
+        assert_eq!(status.driver, Driver { found: true });
         assert_eq!(
             status
                 .displays
@@ -368,7 +347,8 @@ mod tests {
             [
                 (1, 0, true, false),
                 (2, 2560, false, false),
-                (3, 5120, false, true)
+                (3, 5120, false, true),
+                (4, 7680, false, false)
             ]
         );
         assert_eq!(
@@ -383,39 +363,40 @@ mod tests {
             status.sessions[0].display.as_deref(),
             Some("\\\\.\\DISPLAY3")
         );
-        let none = build(Parts {
-            outputs: &outputs[..2],
-            sessions: vec![],
-            devices: vec![],
-            ..Parts {
-                host: status.host.clone(),
-                server_error: None,
-                outputs: &[],
-                sessions: vec![],
-                last_end: None,
-                devices: vec![],
-                pending_code: None,
-                settings: Settings::default(),
-                log_path: String::new(),
-            }
-        });
+        // Not installed: no display of its own anywhere, and the tray says so.
+        let none = build(parts(&outputs[..2], vec![], false));
         assert!(!none.driver.found);
+        assert!(none.displays.iter().all(|d| !d.is_virtual));
+        assert_eq!(
+            tray_line(&none),
+            ("No display driver".into(), TrayLook::Warning)
+        );
     }
 
     #[test]
-    fn two_devices_are_both_connected_and_a_wrong_size_shows() {
-        let mut s = fixture("two-devices").1;
+    fn two_devices_are_both_connected_on_displays_of_their_own() {
+        let s = fixture("two-devices").1;
         assert_eq!(s.sessions.len(), 2);
         assert!(s.devices.iter().all(|d| d.connected));
-        s.sessions[1].height = 1440;
-        assert_eq!(
-            tray_line(&s),
-            ("Pixel 10 Pro · wrong size".into(), TrayLook::Warning)
-        );
-        s.sessions[0].height = 1440;
-        assert_eq!(
-            tray_line(&s),
-            ("2 devices · wrong size".into(), TrayLook::Warning)
-        );
+        for x in &s.sessions {
+            let d = s
+                .displays
+                .iter()
+                .find(|d| Some(&d.device_name) == x.display.as_ref())
+                .unwrap();
+            assert!(d.is_virtual);
+            // Made at the device's own size.
+            assert_eq!(
+                (d.width, d.height, x.width, x.height),
+                (
+                    x.client_width,
+                    x.client_height,
+                    x.client_width,
+                    x.client_height
+                )
+            );
+        }
+        // No display of Bredvid's waits idle: one per connected device.
+        assert_eq!(s.displays.iter().filter(|d| d.is_virtual).count(), 2);
     }
 }

@@ -1,14 +1,16 @@
-//! Windows screen capture on the GPU: Desktop Duplication, the pointer drawn
-//! on top, then BGRA -> NV12 with the D3D11 video processor so the hardware
-//! encoder can take the frame without it ever leaving video memory.
+//! Windows screen capture on the GPU: Desktop Duplication of an existing
+//! display (`--output`), the pointer drawn on top, then BGRA -> NV12 with the
+//! D3D11 video processor so the hardware encoder can take the frame without
+//! it ever leaving video memory.
 //!
 //! [`Gpu`] (the device) and [`Nv12`] (the conversion) are shared with the
-//! display driver's frame source (`idd.rs`).
+//! display driver's frame source (`idd.rs`), which every session without
+//! `--output` uses.
 
 use crate::cursor::{self, Kind, Shape};
 use std::mem::ManuallyDrop;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -20,13 +22,6 @@ use windows::core::{Interface, Result as WinResult};
 
 /// NV12 frames in flight; the encoder reads them asynchronously.
 const RING: usize = 4;
-/// While duplication is lost, look the display up again this often: a VDD
-/// reload (another device's display being added, or a new mode) re-creates
-/// every virtual display, and the old output object stays dead.
-const REFIND_EVERY: Duration = Duration::from_millis(500);
-/// Gone (not just busy, as behind a UAC prompt) for this long: give up, so
-/// the session ends without CLOSE and the device reconnects by itself.
-const GONE_FOR: Duration = Duration::from_secs(10);
 
 pub trait Context<T> {
     fn ctx(self, what: &str) -> Result<T, String>;
@@ -112,13 +107,6 @@ pub struct Capture {
     pub width: u32,
     pub height: u32,
     output: IDXGIOutput1,
-    /// `display::Output::id` of what is captured, to find it again after a
-    /// driver reload; empty: don't look.
-    display_id: String,
-    /// While duplication is lost: when the display was last looked up
-    /// again, and since when it has been missing.
-    looked: Option<Instant>,
-    missing: Option<Instant>,
     dup: Option<IDXGIOutputDuplication>,
     /// The latest desktop image, without the pointer.
     desktop: ID3D11Texture2D,
@@ -258,9 +246,7 @@ impl Nv12 {
 }
 
 impl Capture {
-    /// `display_id` is the output's `display::Output::id`, used to find it
-    /// again if the driver re-creates it (empty: never look).
-    pub fn new(adapter: u32, output: u32, fps: u32, display_id: &str) -> Result<Self, String> {
+    pub fn new(adapter: u32, output: u32, fps: u32) -> Result<Self, String> {
         unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().ctx("DXGI")?;
             let dxgi_adapter = factory.EnumAdapters1(adapter).ctx("adapter")?;
@@ -288,9 +274,6 @@ impl Capture {
                 width,
                 height,
                 output,
-                display_id: display_id.to_string(),
-                looked: None,
-                missing: None,
                 dup: None,
                 desktop,
                 pointer: Pointer::default(),
@@ -315,7 +298,7 @@ impl Capture {
             }
             self.output.DuplicateOutput(&self.gpu.device).map_err(|e| {
                 match e.code() {
-                    DXGI_ERROR_UNSUPPORTED => "Desktop Duplication isn't supported on this display (on a laptop with two GPUs, set the virtual display's GPU in Virtual Driver Control)".into(),
+                    DXGI_ERROR_UNSUPPORTED => "Desktop Duplication isn't supported on this display (on a laptop with two GPUs, pick a display on the other one)".into(),
                     DXGI_ERROR_NOT_CURRENTLY_AVAILABLE => "too many apps are capturing this display".into(),
                     _ => format!("Desktop Duplication: {e}"),
                 }
@@ -323,49 +306,16 @@ impl Capture {
         }
     }
 
-    /// After a driver reload the old output object never works again: look
-    /// the display up by its ID (on this GPU) and capture the new object.
-    /// Fails once it has been missing for [`GONE_FOR`].
-    fn find_again(&mut self) -> Result<(), String> {
-        let now = Instant::now();
-        if self.display_id.is_empty() || self.looked.is_some_and(|t| now - t < REFIND_EVERY) {
-            return Ok(());
-        }
-        self.looked = Some(now);
-        match find_output(self.gpu.luid, &self.display_id) {
-            Some(output) => {
-                self.output = output;
-                self.missing = None;
-                Ok(())
-            }
-            None => {
-                let since = *self.missing.get_or_insert(now);
-                if now - since >= GONE_FOR {
-                    Err(
-                        "the virtual display went away (the driver reloaded?); connect again"
-                            .into(),
-                    )
-                } else {
-                    Ok(())
-                }
-            }
-        }
-    }
-
     /// Waits up to `timeout` for the screen or the pointer to change; returns
     /// whether either did.
     pub fn update(&mut self, timeout: Duration) -> Result<bool, String> {
         let Some(dup) = self.dup.clone() else {
-            // Lost (UAC prompt, lock screen, mode change, driver reload);
-            // retry now and then.
+            // Lost (UAC prompt, lock screen, mode change); retry now and then.
             thread::sleep(Duration::from_millis(100));
             match self.duplicate() {
-                Ok(d) => {
-                    self.dup = Some(d);
-                    (self.looked, self.missing) = (None, None);
-                }
+                Ok(d) => self.dup = Some(d),
                 Err(e) if e.contains("changed from") => return Err(e),
-                Err(_) => self.find_again()?,
+                Err(_) => {}
             }
             return Ok(false);
         };
@@ -404,7 +354,10 @@ impl Capture {
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 frame.GetDesc(&mut desc);
                 if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-                    return Err("the virtual display is in HDR; turn HDR off for it in Windows display settings".into());
+                    return Err(
+                        "the display is in HDR; turn HDR off for it in Windows display settings"
+                            .into(),
+                    );
                 }
                 self.gpu.ctx.CopyResource(&self.desktop, &frame);
                 changed = true;
@@ -526,40 +479,6 @@ impl Capture {
             );
         }
         Ok(())
-    }
-}
-
-/// The output whose `display::Output::id` is `id`, on the adapter with
-/// `luid` (the capture device only works there), from a fresh DXGI factory.
-fn find_output(luid: u64, id: &str) -> Option<IDXGIOutput1> {
-    unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let mut a = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(a) {
-            a += 1;
-            let l = adapter.GetDesc1().ok()?.AdapterLuid;
-            if (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart) != luid {
-                continue;
-            }
-            let mut o = 0;
-            while let Ok(output) = adapter.EnumOutputs(o) {
-                o += 1;
-                let Ok(desc) = output.GetDesc() else {
-                    continue;
-                };
-                let monitor = crate::display::monitor_id(&desc.DeviceName);
-                let name = crate::display::wide(&desc.DeviceName);
-                let found = if monitor.is_empty() {
-                    name == id
-                } else {
-                    monitor == id
-                };
-                if found {
-                    return output.cast().ok();
-                }
-            }
-        }
-        None
     }
 }
 

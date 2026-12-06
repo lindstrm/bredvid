@@ -3,7 +3,7 @@
 //
 // Inside the app it talks to window.__TAURI__. Outside (a browser, for
 // screenshots) it loads fake.js, which serves fixtures/<name>.json:
-//   index.html?fixture=streaming|two-devices|mismatch|waiting|nodriver|pairing|port-in-use
+//   index.html?fixture=streaming|two-devices|wrong-size|waiting|nodriver|pairing|port-in-use
 //   &stats=0     no fake bitrate stream (on by default while a session runs)
 //   &reject=1    set_settings rejects, to show the inline error
 "use strict";
@@ -71,7 +71,7 @@
       refresh();
     },
     open_display_settings: (el) => run("open_display_settings", undefined, el.closest(".desk") ? "desk" : "now"),
-    open_vdd_page: () => run("open_vdd_page", undefined, "now"),
+    open_driver_help: () => run("open_driver_help", undefined, "now"),
     open_log: () => run("open_log", undefined, "foot"),
     forget: (el) => {
       confirmForget = el.dataset.id;
@@ -138,17 +138,18 @@
 
   // ------------------------------------------------------------ derived state
 
-  const fits = (x) => !x.display || (x.width === x.client_width && x.height === x.client_height);
   // "Galaxy Tab S6", "Galaxy Tab S6 and Pixel 10 Pro", "A, B and C".
   const and = (list) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);
   const pendingLeft = () => (pending ? Math.max(0, Math.ceil((pending.deadline - Date.now()) / 1000)) : 0);
   const pairedNow = () => paired && Date.now() < paired.until;
 
   // plan/host-ui.md "States the frontend derives"; the code also shows while
-  // something else is the main state (in the band above it).
+  // something else is the main state (in the band above it). There's no
+  // wrong-size state: Bredvid's driver makes each display at its device's
+  // size, and a session Windows shows at another size ends with a reason.
   function derive(s) {
     if (s.server_error) return "server";
-    if (s.sessions.length) return s.sessions.every(fits) ? "streaming" : "mismatch";
+    if (s.sessions.length) return "streaming";
     if (!s.driver.found) return "nodriver";
     if (pendingLeft() > 0) return "pairing";
     if (pairedNow()) return "paired";
@@ -159,11 +160,10 @@
   const shownOn = (s, x) => (x.display ? s.displays.find((d) => d.device_name === x.display) || null : null);
   // The session showing display d, if any.
   const showing = (s, d) => s.sessions.find((x) => x.display && x.display === d.device_name) || null;
-  // With one device or none: the display it shows, or (idle) the first virtual one.
+  // With one device: the display it shows (Bredvid's displays exist only
+  // while their device is connected, so none without a session).
   function target(s) {
-    if (s.sessions.length === 1) return shownOn(s, s.sessions[0]);
-    if (!s.sessions.length) return s.displays.find((d) => d.is_virtual) || null;
-    return null;
+    return s.sessions.length === 1 ? shownOn(s, s.sessions[0]) : null;
   }
 
   // "right of display 2", "below displays 1 and 2", from desktop coordinates.
@@ -246,24 +246,18 @@
       let cls = "d";
       let line1;
       let line2;
-      let ghost = "";
       let aria;
       if (x) {
         cls += " v lit";
         line1 = `<span class="nm">${esc(x.device)}</span>`;
-        line2 = fits(x) ? size(d.width, d.height) : `${size(d.width, d.height)}, stretched to fit`;
-        aria = `Display ${d.index}: ${x.device}, ${size(d.width, d.height)}${fits(x) ? "" : `, stretched to the tablet's ${size(x.client_width, x.client_height)}`}`;
-        if (!fits(x)) {
-          // The tablet's real shape at this width, dashed amber.
-          r.ghost = x.client_height / x.client_width;
-          ghost = '<span class="ghost"></span>';
-        }
+        line2 = size(d.width, d.height);
+        aria = `Display ${d.index}: ${x.device}, ${size(d.width, d.height)}`;
       } else if (d.is_virtual) {
-        // A virtual display no device is showing.
+        // A display of Bredvid's whose device just left (it goes in a moment).
         cls += " v off";
         line1 = '<span class="nm">Nothing connected</span>';
         line2 = `${esc(short(d.device_name))} · ${size(d.width, d.height)}`;
-        aria = `Display ${d.index}: the virtual display, ${size(d.width, d.height)}, nothing connected`;
+        aria = `Display ${d.index}: a Bredvid display, ${size(d.width, d.height)}, nothing connected`;
       } else {
         if (d.is_virtual) cls += " v off";
         const nm = d.name || (d.is_virtual ? "Virtual display" : short(d.device_name));
@@ -274,14 +268,14 @@
         line2 = `${named ? `<span class="dn2">${dn} · </span>` : ""}${size(d.width, d.height)}${d.primary ? " · main" : ""}`;
         aria = `Display ${d.index}: ${nm}, ${size(d.width, d.height)}${d.primary ? ", main display" : ""}`;
       }
-      boxes.push({ r, html: `<div class="${cls}" role="img" aria-label="${esc(aria)}">${ghost}<span class="n" aria-hidden="true">${d.index}</span><span class="lbl" aria-hidden="true"><span>${line1}</span><span>${line2}</span></span></div>` });
+      boxes.push({ r, html: `<div class="${cls}" role="img" aria-label="${esc(aria)}"><span class="n" aria-hidden="true">${d.index}</span><span class="lbl" aria-hidden="true"><span>${line1}</span><span>${line2}</span></span></div>` });
     }
-    // No virtual display: a dashed amber place where it would be.
+    // No display driver: a dashed amber place where a device's display would go.
     if (!s.driver.found && !t && rects.length) {
       const right = rects.reduce((a, b) => (a.x + a.w >= b.x + b.w ? a : b));
       const g = { x: right.x + right.w, y: right.y, w: right.w, h: Math.round((right.w * 10) / 16), gone: true };
       const n = Math.max(...s.displays.map((d) => d.index)) + 1;
-      boxes.push({ r: g, html: `<div class="d v gone" role="img" aria-label="No virtual display"><span class="n" aria-hidden="true">${n}</span><span class="lbl" aria-hidden="true"><span><span class="nm">No virtual display</span></span></span></div>` });
+      boxes.push({ r: g, html: `<div class="d v gone" role="img" aria-label="No display driver"><span class="n" aria-hidden="true">${n}</span><span class="lbl" aria-hidden="true"><span><span class="nm">No display driver</span></span></span></div>` });
     }
     let hint = "";
     const change = `${button("open_display_settings", "Change in Windows display settings", { cls: "link quiet" })}${errs.desk ? `<span class="err">${esc(errs.desk)}</span>` : ""}`;
@@ -314,14 +308,7 @@
     const hint = el.querySelector(".where")?.offsetWidth + 24 || 0;
     const PAD = 22;
     const rs = desk.boxes.map((b) => b.r);
-    // A ghost hangs off the bottom of its display (or the top, if it's above the rest).
-    const ext = (r) => {
-      if (!r.ghost) return [r.y, r.y + r.h];
-      const gh = r.w * r.ghost;
-      const others = rs.filter((o) => o !== r);
-      r.up = others.length > 0 && others.every((o) => r.y + r.h <= o.y + 1);
-      return r.up ? [Math.min(r.y, r.y + r.h - gh), r.y + r.h] : [r.y, Math.max(r.y + r.h, r.y + gh)];
-    };
+    const ext = (r) => [r.y, r.y + r.h];
     const minX = Math.min(...rs.map((r) => r.x));
     const maxX = Math.max(...rs.map((r) => r.x + r.w));
     const ys = rs.map(ext);
@@ -346,43 +333,26 @@
       n.classList.remove("split");
       const first = n.querySelector(".lbl > span");
       if (first && n.querySelector(".dn1") && first.scrollWidth > first.clientWidth + 1) n.classList.add("split");
-      const g = n.querySelector(".ghost");
-      if (g) {
-        g.style.height = `${Math.round(r.w * r.ghost * sc - 2 * GAP + 2)}px`;
-        g.classList.toggle("up", !!r.up);
-      }
     });
   }
 
   // Two or more devices: a line each, with its own Disconnect.
-  function manyHTML(s, state, h1, err) {
-    const bad = s.sessions.filter((x) => !fits(x));
-    const say = state === "mismatch"
-      ? `${bad.length === 1 ? `${esc(bad[0].device)} is` : `${bad.length} devices are`} showing a stretched picture.`
-      : `${esc(and(s.sessions.map((x) => x.device)))} are connected.`;
+  function manyHTML(s, h1, err) {
+    const say = `${esc(and(s.sessions.map((x) => x.device)))} are connected.`;
     const encs = [...new Set(s.sessions.map(encoderOn).filter(Boolean))];
-    const facts = [`${s.sessions.length} virtual displays`, encs.length === 1 ? encs[0] : null].filter(Boolean).map((p) => `<span class="nw">${esc(p)}</span>`).join(" · ");
+    const facts = [`${s.sessions.length} Bredvid displays`, encs.length === 1 ? encs[0] : null].filter(Boolean).map((p) => `<span class="nw">${esc(p)}</span>`).join(" · ");
     const rows = s.sessions.map((x) => {
       const d = shownOn(s, x);
-      const ok = fits(x);
-      const parts = ok
-        ? [d ? `display ${d.index}` : null, how(x.transport), size(x.width, x.height), x.fps ? `${x.fps} fps` : null]
-        : [`${short(x.display)} is ${size(x.width, x.height)}, the device ${size(x.client_width, x.client_height)}`, how(x.transport)];
+      const parts = [d ? `display ${d.index}` : null, how(x.transport), size(x.width, x.height), x.fps ? `${x.fps} fps` : null];
       const st = parts.filter(Boolean).map((p) => `<span class="nw">${esc(p)}</span>`).join(" · ");
       const label = `Disconnect ${x.device}`;
-      return `<div class="ses${ok ? "" : " warn"}"><i class="dot" aria-hidden="true"></i><span class="nm" title="${esc(x.device)}">${esc(x.device)}</span><span class="st" title="${esc([x.encoder, x.adapter && `on ${x.adapter}`].filter(Boolean).join(" "))}">${st}</span><b class="mb" data-rate="${esc(x.device_id)}"></b>${button("disconnect", "Disconnect", { cls: "btn sm", cmd: `disconnect:${x.device_id}`, id: x.device_id, attrs: ` aria-label="${esc(label)}"` })}</div>`;
+      return `<div class="ses"><i class="dot" aria-hidden="true"></i><span class="nm" title="${esc(x.device)}">${esc(x.device)}</span><span class="st" title="${esc([x.encoder, x.adapter && `on ${x.adapter}`].filter(Boolean).join(" "))}">${st}</span><b class="mb" data-rate="${esc(x.device_id)}"></b>${button("disconnect", "Disconnect", { cls: "btn sm", cmd: `disconnect:${x.device_id}`, id: x.device_id, attrs: ` aria-label="${esc(label)}"` })}</div>`;
     }).join("");
-    const fix = state === "mismatch"
-      ? `<div class="a2">${button("open_display_settings", "Open display settings", { cls: "btn pri" })}</div>`
-      : "";
-    const more = state === "mismatch"
-      ? `<p class="more">${s.settings.match_resolution ? "Bredvid couldn’t switch the display by itself (Open log says why). Set it there, or connect again to retry." : "Set the display to the device’s size there, or turn on “Match the device’s resolution” below and connect again."}</p>`
-      : "";
     return {
-      cls: state === "mismatch" ? "s-warn many" : "many",
+      cls: "many",
       html: `${h1(say)}<div class="a1">${button("disconnect", "Disconnect all")}</div>
-<p class="facts">${facts}</p>${fix}
-<div class="sessions" role="list" aria-label="Connected devices">${rows}</div>${more}${err}`,
+<p class="facts">${facts}</p>
+<div class="sessions" role="list" aria-label="Connected devices">${rows}</div>${err}`,
     };
   }
 
@@ -390,7 +360,7 @@
     const x = s.sessions[0];
     const err = errs.now ? `<p class="err" role="alert">${esc(errs.now)}</p>` : "";
     const h1 = (text) => `<h1><i class="dot" aria-hidden="true"></i><span aria-live="polite">${text}</span></h1>`;
-    if ((state === "streaming" || state === "mismatch") && s.sessions.length > 1) return manyHTML(s, state, h1, err);
+    if (state === "streaming" && s.sessions.length > 1) return manyHTML(s, h1, err);
     // One device: Disconnect names it, so a second one connecting meanwhile keeps streaming.
     const off = (label, cls = "btn") => button("disconnect", label, { cls, cmd: x ? `disconnect:${x.device_id}` : "disconnect", id: x?.device_id || "" });
     switch (state) {
@@ -408,29 +378,14 @@
 <div class="a2 rate" title="Frames are only sent when the screen changes, so this falls to about 0.2 Mbit/s when nothing moves."><b id="mbps"></b><svg id="trace" viewBox="0 0 ${SAMPLES - 1} 32" preserveAspectRatio="none" role="img" aria-label="Bitrate over the last minute"><polygon fill="currentColor" opacity=".1" points=""/><polyline fill="none" stroke="currentColor" stroke-width="1.5" vector-effect="non-scaling-stroke" points=""/></svg></div>${err}`,
         };
       }
-      case "mismatch": {
-        const disp = esc(short(x.display));
-        const want = size(x.client_width, x.client_height);
-        // Matching on: it was tried and didn't work (the log says why). Off: the user's choice.
-        const more = s.settings.match_resolution
-          ? `Bredvid couldn’t switch ${disp} to ${want} by itself (Open log says why). Set it there, or connect again to retry.`
-          : `Set ${disp} to ${want} there, or turn on “Match the device’s resolution” below and connect again.`;
-        return {
-          cls: "s-warn",
-          html: `${h1(`${esc(x.device)} is showing a stretched picture.`)}<div class="a1">${off("Disconnect")}</div>
-<p class="facts">${disp} is ${size(x.width, x.height)} and the tablet is ${want}, so text looks soft.</p>
-<div class="a2">${button("open_display_settings", "Open display settings", { cls: "btn pri" })}</div>
-<p class="more">${more}</p>${err}`,
-        };
-      }
       case "nodriver": {
         const le = s.last_end;
         const why = le && le.error ? `<p class="more">${esc(le.device)} couldn’t connect: ${esc(le.error)}</p>` : "";
         return {
           cls: "s-warn",
-          html: `${h1("Bredvid’s virtual display isn’t installed.")}
+          html: `${h1("Bredvid’s display driver isn’t installed.")}
 <p class="facts">It makes the extra display that the tablet shows. Run Bredvid Setup again to install it.</p>
-<div class="a2 acts"><span>installing it by hand?</span>${button("open_vdd_page", "Driver download page")}</div>${why}${err}`,
+<div class="a2 acts"><span>Setup couldn’t install it?</span>${button("open_driver_help", "Why that happens")}</div>${why}${err}`,
         };
       }
       case "server":
@@ -446,13 +401,19 @@
         return pairedHTML();
       default: {
         const le = s.last_end;
-        const failed = le && le.reason === "failed" && le.error
+        const failed = le && le.reason === "failed" && le.error;
+        // The host's reasons that ask for a change in Windows display settings (another
+        // size, HDR, "Extend these displays") get the button that opens them.
+        const fix = failed && /display settings/.test(le.error)
+          ? `<div class="a2">${button("open_display_settings", "Open display settings", { cls: "btn" })}</div>`
+          : "";
+        const why = failed
           ? `<p class="more">${esc(le.device)} ${le.started ? "stopped" : "couldn’t connect"}: ${esc(le.error)}</p>`
           : "";
         return {
           cls: "s-wait",
           html: `${h1("Waiting for a device.")}
-<p class="facts">Plug the tablet in over USB, or open Bredvid on it on the same Wi-Fi.</p>${failed}${err}`,
+<p class="facts">Plug the tablet in over USB, or open Bredvid on it on the same Wi-Fi.</p>${fix}${why}${err}`,
         };
       }
     }
@@ -530,13 +491,11 @@
   }
 
   function renderFoot(s) {
-    const d = s.driver;
-    const vs = s.displays.filter((v) => v.is_virtual);
-    const drv = !d.found
-      ? '<span class="drv bad"><i class="dot" aria-hidden="true"></i>Virtual display · not found</span>'
-      : vs.length > 1
-        ? `<span class="drv"><i class="dot" aria-hidden="true"></i>${vs.length} virtual displays · ready · ${esc(vs.map((v) => short(v.device_name)).join(", "))}</span>`
-        : `<span class="drv"><i class="dot" aria-hidden="true"></i>Virtual display · ready · ${esc(short(d.device_name))}</span>`;
+    // The displays it made right now (one per connected device), after "ready".
+    const vs = s.displays.filter((v) => v.is_virtual).map((v) => short(v.device_name));
+    const drv = !s.driver.found
+      ? '<span class="drv bad"><i class="dot" aria-hidden="true"></i>Bredvid display driver · not installed</span>'
+      : `<span class="drv"><i class="dot" aria-hidden="true"></i>Bredvid display driver · ready${vs.length ? ` · ${esc(vs.join(", "))}` : ""}</span>`;
     const err = errs.foot ? `<span class="err">${esc(errs.foot)}</span>` : "";
     setHTML($("foot"), `${drv}<span class="r">${err}${button("open_log", "Open log", { cls: "link quiet", attrs: ` title="${esc(s.log_path)}"` })}<span>bredvid ${esc(s.host.version)}</span></span>`);
   }
@@ -544,7 +503,7 @@
   // ------------------------------------------------------------------ settings
 
   const set = { busy: false, again: false, want: null, dragging: false };
-  const ctl = { bitrate: $("bitrate"), out: $("bitrate-out"), fps: $("fps"), match: $("match"), usb: $("usb"), login: $("login") };
+  const ctl = { bitrate: $("bitrate"), out: $("bitrate-out"), fps: $("fps"), usb: $("usb"), login: $("login") };
   const mbit = (kbps) => `${Number.isInteger(kbps / 1000) ? kbps / 1000 : (kbps / 1000).toFixed(1)} Mbit/s`;
 
   function renderSettings(s) {
@@ -569,7 +528,6 @@
       custom.textContent = `${v.fps} fps`;
     } else if (custom) custom.remove();
     ctl.fps.value = String(v.fps);
-    ctl.match.checked = v.match_resolution;
     ctl.usb.checked = v.connect_on_usb;
     ctl.login.checked = v.start_with_windows;
     const e = $("set-err");
@@ -623,7 +581,6 @@
     change({ bitrate_kbps: Number(ctl.bitrate.value) * 1000 });
   });
   ctl.fps.addEventListener("change", () => change({ fps: Number(ctl.fps.value) }));
-  ctl.match.addEventListener("change", () => change({ match_resolution: ctl.match.checked }));
   ctl.usb.addEventListener("change", () => change({ connect_on_usb: ctl.usb.checked }));
   ctl.login.addEventListener("change", () => change({ start_with_windows: ctl.login.checked }));
 

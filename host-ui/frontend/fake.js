@@ -3,7 +3,7 @@
 // fixtures/<name>.json, answers the commands like the app would (in memory),
 // emits "status" after changes, and fakes the once-a-second "stats" stream.
 //
-//   ?fixture=<name>   streaming (default), two-devices, mismatch, waiting, nodriver, pairing, port-in-use
+//   ?fixture=<name>   streaming (default), two-devices, wrong-size, waiting, nodriver, pairing, port-in-use
 //   &stats=0          no fake stats
 //   &reject=1         set_settings rejects (start with Windows failing)
 //
@@ -105,6 +105,12 @@ window.__BREDVID_FAKE__ = (() => {
     api.clockOffsetMs = fixtureNow * 1000 - Date.now();
   }
 
+  // Bredvid's driver removes a device's display when its session ends.
+  function dropDisplays(ended) {
+    const names = new Set(ended.map((x) => x.display));
+    state.displays = state.displays.filter((d) => !(d.is_virtual && names.has(d.device_name)));
+  }
+
   async function invoke(cmd, args) {
     await sleep(150);
     console.info(`(fixture) ${cmd}`, args ?? "");
@@ -124,12 +130,14 @@ window.__BREDVID_FAKE__ = (() => {
           for (const d of state.devices) if (d.device_id === x.device_id) d.connected = false;
         }
         state.sessions = state.sessions.filter((x) => !gone.includes(x));
+        dropDisplays(gone);
         changed();
         return true;
       }
       case "forget_device": {
         const before = state.devices.length;
         state.devices = state.devices.filter((d) => d.device_id !== args.device_id);
+        dropDisplays(state.sessions.filter((x) => x.device_id === args.device_id));
         state.sessions = state.sessions.filter((x) => x.device_id !== args.device_id);
         changed();
         return state.devices.length !== before;
@@ -141,7 +149,6 @@ window.__BREDVID_FAKE__ = (() => {
           fps: clamp(Math.round(s.fps), 0, 240),
           connect_on_usb: !!s.connect_on_usb,
           start_with_windows: !!s.start_with_windows,
-          match_resolution: !!s.match_resolution,
         };
         if (P.get("reject") === "1" && clean.start_with_windows !== state.settings.start_with_windows) {
           clean.start_with_windows = state.settings.start_with_windows;
@@ -155,7 +162,7 @@ window.__BREDVID_FAKE__ = (() => {
       }
       case "open_display_settings":
       case "open_log":
-      case "open_vdd_page":
+      case "open_driver_help":
       case "quit":
         return null;
       default:

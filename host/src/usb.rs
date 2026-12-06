@@ -53,14 +53,17 @@ pub fn parse_devices(out: &str) -> Vec<Device> {
 
 /// Watches for devices in the background for as long as the host runs.
 /// While `enabled` is false adb isn't run at all; devices plugged in when it
-/// turns back on are connected on the next poll.
+/// turns back on are connected on the next poll. The same goes for the time
+/// another Windows user has the PC's screen (fast user switching): the host
+/// refuses sessions then, so devices still plugged in when this user is back
+/// are opened again.
 pub fn watch(port: u16, enabled: Arc<AtomicBool>) {
     thread::spawn(move || {
         let adb = find_adb();
         let mut ready: HashSet<String> = HashSet::new();
         let mut warned: HashSet<String> = HashSet::new();
         loop {
-            if !enabled.load(Ordering::Relaxed) {
+            if !enabled.load(Ordering::Relaxed) || crate::idd::console_check().is_err() {
                 ready.clear();
                 warned.clear();
                 thread::sleep(POLL);

@@ -1,21 +1,32 @@
 #!/usr/bin/env bash
 # Builds the Windows installer: installer/out/bredvid-setup-<version>.exe.
 #
-# It does not build Rust. It packs the exes that are already built:
-#   installer/build-installer.sh [--ui bredvid.exe] [--host bredvid-host.exe] [--version X.Y.Z]
+# It does not build Rust or the driver. It packs what is already built:
+#   installer/build-installer.sh [--ui bredvid.exe] [--host bredvid-host.exe]
+#                                [--driver DIR] [--version X.Y.Z]
 # Defaults: host-ui/target/x86_64-pc-windows-gnullvm/release/bredvid.exe,
 #           host/target/x86_64-pc-windows-gnullvm/release/bredvid-host.exe,
+#           the display driver package deps.lock pins,
 #           the version in host-ui/Cargo.toml.
-# Environment: BREDVID_UI_EXE, BREDVID_HOST_EXE, BREDVID_VERSION,
+# --driver DIR     use an unzipped bredvid-display artifact (or the same five files:
+#                  bredvid_display.inf/.dll/.cat, install-local.ps1, nefconc.exe)
+#                  instead of the pinned package; their sha256s are printed, not checked.
+# Environment: BREDVID_UI_EXE, BREDVID_HOST_EXE, BREDVID_DRIVER_DIR, BREDVID_VERSION,
 #   BREDVID_INSTALLER_CACHE      downloads (default /mnt/tank/toolchains/bredvid-installer-cache)
 #   BREDVID_INSTALLER_TOOLCHAIN  Wine + Inno Setup (default /mnt/tank/toolchains/bredvid-installer)
 #
+# The driver only builds on Windows (MSVC + WDK), which GitHub Actions does
+# (.github/workflows/driver.yml). An Actions artifact needs a signed-in gh and is
+# deleted after 90 days, so one run's package is zipped once and published as an
+# asset of a GitHub pre-release (driver-<sha>); deps.lock pins its URL and sha256
+# like every other download. deps.lock says how to publish a newer one.
+#
 # Steps: download what deps.lock pins (checks sha256, fails on a mismatch),
 # set up portable Wine with Inno Setup 6 on the first run, fill installer/build/
-# (exes, adb, the VDD driver, nefconw, the driver's signing certificate,
-# vdd_settings.xml), then compile bredvid.iss with ISCC under Wine.
-# Needs: bash, curl, sha256sum, unzip, tar (xz), openssl, python3; on the first
-# run also xvfb-run (Inno Setup's own installer wants a display). No root.
+# (exes, adb, the driver package, install-local.ps1, nefconc), then compile
+# bredvid.iss with ISCC under Wine.
+# Needs: bash, curl, sha256sum, unzip, tar (xz), od; on the first run also
+# xvfb-run (Inno Setup's own installer wants a display). No root, no sign-in.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,7 +35,10 @@ cache=${BREDVID_INSTALLER_CACHE:-/mnt/tank/toolchains/bredvid-installer-cache}
 toolchain=${BREDVID_INSTALLER_TOOLCHAIN:-/mnt/tank/toolchains/bredvid-installer}
 ui_exe=${BREDVID_UI_EXE:-$repo/host-ui/target/x86_64-pc-windows-gnullvm/release/bredvid.exe}
 host_exe=${BREDVID_HOST_EXE:-$repo/host/target/x86_64-pc-windows-gnullvm/release/bredvid-host.exe}
+driver_dir=${BREDVID_DRIVER_DIR:-}
 version=${BREDVID_VERSION:-}
+# What the installer needs from the driver package.
+driver_files=(bredvid_display.inf bredvid_display.dll bredvid_display.cat install-local.ps1 nefconc.exe)
 
 die() { echo "build-installer: $*" >&2; exit 1; }
 step() { echo "== $*"; }
@@ -33,13 +47,14 @@ while [ $# -gt 0 ]; do
     case $1 in
         --ui) ui_exe=${2:?--ui needs a path}; shift 2 ;;
         --host) host_exe=${2:?--host needs a path}; shift 2 ;;
+        --driver) driver_dir=${2:?--driver needs a folder}; shift 2 ;;
         --version) version=${2:?--version needs X.Y.Z}; shift 2 ;;
         -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         *) die "unknown argument: $1 (see --help)" ;;
     esac
 done
 
-for tool in curl sha256sum unzip tar xz openssl python3; do
+for tool in curl sha256sum unzip tar xz od; do
     command -v "$tool" >/dev/null || die "$tool is missing"
 done
 
@@ -77,11 +92,35 @@ fetch() {
 }
 
 step "dependencies (deps.lock, cache $cache)"
-vdd_zip=$(fetch vdd)
-nefcon_zip=$(fetch nefcon)
 adb_zip=$(fetch platform-tools)
 inno_exe=$(fetch innosetup)
 wine_tar=$(fetch wine)
+if [ -n "$driver_dir" ]; then
+    [ -d "$driver_dir" ] || die "--driver $driver_dir isn't a folder"
+    for f in "${driver_files[@]}"; do
+        [ -f "$driver_dir/$f" ] || die "--driver $driver_dir has no $f"
+        echo "   driver $f  $(sha256sum "$driver_dir/$f" | cut -d' ' -f1)  (from --driver, not checked)"
+    done
+else
+    # The pinned package's zip (checked by fetch), unpacked next to it in the cache.
+    driver_zip=$(fetch driver)
+    driver_dir=${driver_zip%.zip}
+    rm -rf "$driver_dir"
+    mkdir -p "$driver_dir"
+    unzip -q "$driver_zip" -d "$driver_dir"
+    for f in "${driver_files[@]}"; do
+        [ -f "$driver_dir/$f" ] || die "${driver_zip##*/} has no $f"
+    done
+fi
+# WUDFHost refuses a driver signed on the PC if its DLL demands an embedded signature
+# (/INTEGRITYCHECK, IMAGE_DLLCHARACTERISTICS_FORCE_INTEGRITY = 0x80): the PE header's
+# DllCharacteristics, 70 bytes into the optional header.
+dll=$driver_dir/bredvid_display.dll
+[ "$(head -c2 "$dll")" = "MZ" ] || die "$dll isn't a Windows DLL"
+pe=$(od -An -tu4 -j60 -N4 "$dll" | tr -d ' ')
+characteristics=$(od -An -tu2 -j$((pe + 24 + 70)) -N2 "$dll" | tr -d ' ')
+(( (characteristics & 0x80) == 0 )) || die "$dll is linked with /INTEGRITYCHECK; Windows won't load it signed on the PC"
+printf '   driver DLL characteristics 0x%04X (no /INTEGRITYCHECK)\n' "$characteristics"
 
 # ---------------------------------------------------------------- toolchain
 wine_dir=$toolchain/$(basename "$wine_tar" .tar.xz)
@@ -132,41 +171,18 @@ echo "   $iscc_unix"
 build=$here/build
 step "staging $build"
 rm -rf "$build"
-mkdir -p "$build/app" "$build/driver/certs" "$build/licenses"
+mkdir -p "$build/app" "$build/driver" "$build/licenses"
 
 cp "$ui_exe" "$build/app/bredvid.exe"
 cp "$host_exe" "$build/app/bredvid-host.exe"
 unzip -q -j "$adb_zip" platform-tools/adb.exe platform-tools/AdbWinApi.dll platform-tools/AdbWinUsbApi.dll -d "$build/app"
 unzip -q -p "$adb_zip" platform-tools/NOTICE.txt >"$build/licenses/android-platform-tools-NOTICE.txt"
-unzip -q -j "$vdd_zip" MttVDD.inf MttVDD.cat MttVDD.dll vdd_settings.xml -d "$build/driver"
-unzip -q -j "$nefcon_zip" x64/nefconw.exe -d "$build/driver"
-mv "$build/driver/vdd_settings.xml" "$build/vdd_settings.default.xml"
-python3 "$here/make-vdd-settings.py" "$build/vdd_settings.default.xml" "$build/driver/vdd_settings.xml" | sed 's/^/   /'
+for f in "${driver_files[@]}"; do
+    cp "$driver_dir/$f" "$build/driver/$f"
+done
+cp "$repo/driver/LICENSE-APACHE" "$build/licenses/bredvid-display-LICENSE-APACHE.txt"
 cp "$here/THIRD-PARTY-NOTICES.txt" "$build/THIRD-PARTY-NOTICES.txt"
 cp "$repo/host-ui/icons/icon.ico" "$build/bredvid.ico"
-
-# The driver's catalog is signed by SignPath Foundation. Windows asks "Would
-# you like to install this device software?" unless that publisher is in
-# LocalMachine\TrustedPublisher, so the installer adds the signing (leaf)
-# certificate there. Only the leaf: the CA certificates do nothing in that store.
-openssl pkcs7 -inform DER -in "$build/driver/MttVDD.cat" -print_certs -out "$build/cat-certs.pem" ||
-    die "couldn't read the certificates in MttVDD.cat"
-awk -v d="$build" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/cat-cert" n ".pem" } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' "$build/cat-certs.pem"
-leaves=0
-for pem in "$build"/cat-cert*.pem; do
-    subject=$(openssl x509 -in "$pem" -noout -subject -nameopt oneline)
-    ext=$(openssl x509 -in "$pem" -noout -ext basicConstraints,extendedKeyUsage 2>/dev/null || true)
-    if grep -q "CA:TRUE" <<<"$ext" || ! grep -q "Code Signing" <<<"$ext"; then
-        echo "   cat certificate (CA, not shipped): $subject"
-        continue
-    fi
-    thumb=$(openssl x509 -in "$pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
-    openssl x509 -in "$pem" -outform DER -out "$build/driver/certs/$thumb.cer"
-    echo "   driver signing certificate: $subject, sha1 $thumb, until $(openssl x509 -in "$pem" -noout -enddate | sed 's/.*=//')"
-    leaves=$((leaves + 1))
-done
-[ "$leaves" -ge 1 ] || die "no code-signing certificate found in MttVDD.cat"
-rm -f "$build"/cat-cert*.pem "$build/cat-certs.pem"
 
 # ---------------------------------------------------------------- compile
 winpath() { local p=$1; printf 'Z:%s' "${p//\//\\}"; }

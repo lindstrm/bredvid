@@ -1,5 +1,5 @@
-use bredvid_host::server::{self, Capture, Config, Event, Pipeline};
-use bredvid_host::{display, vdd};
+use bredvid_host::display;
+use bredvid_host::server::{self, Config, Event, Pipeline};
 use std::process::exit;
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,23 +7,21 @@ use std::time::Duration;
 const USAGE: &str = "\
 Usage: bredvid-host [options]
 
+Each device gets a display of its own from Bredvid's display driver, made at
+the device's resolution when it connects and removed when it leaves (up to 4
+at once).
+
   --port N         TCP port to listen on (default 7373)
   --test           stream a test pattern instead of the desktop
   --list           list displays and exit (Windows)
-  --output A:O     capture adapter A, output O, one device at a time (default:
-                   each device gets its own VDD display, up to 4 at once)
+  --output A:O     stream an existing display instead (adapter A, output O,
+                   see --list) through Desktop Duplication, one device at a time
   --encoder NAME   native, nvenc or x264 (default: native for a display, nvenc
-                   then x264 for --test); nvenc and x264 run through ffmpeg
+                   then x264 for --test); nvenc and x264 run through ffmpeg and
+                   need --output or --test
   --fps N          capture rate (default: the client's refresh rate)
   --bitrate KBPS   video bitrate (default 20000)
   --ffmpeg PATH    ffmpeg executable for nvenc/x264 (default: ffmpeg on PATH)
-  --keep-resolution
-                   leave the virtual display's resolution alone (by default it
-                   is switched to the device's, adding the mode to the Virtual
-                   Display Driver's settings when needed)
-  --capture NAME   duplication (default: a VDD display through Desktop
-                   Duplication) or idd (spike: each device gets a display of
-                   Bredvid's own display driver, read from the driver itself)
 ";
 
 struct Args {
@@ -59,8 +57,6 @@ fn parse_args() -> Result<Args, String> {
             "--fps" => a.fps = Some(value()?.parse().map_err(|_| bad("--fps"))?),
             "--bitrate" => a.bitrate_kbps = value()?.parse().map_err(|_| bad("--bitrate"))?,
             "--ffmpeg" => a.ffmpeg = value()?.into(),
-            "--keep-resolution" => a.match_resolution = false,
-            "--capture" => a.capture = Capture::parse(&value()?).ok_or(bad("--capture"))?,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 exit(0);
@@ -68,28 +64,21 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown option {flag}")),
         }
     }
-    if a.capture == Capture::Idd {
-        if a.test || a.output.is_some() {
-            return Err(
-                "--capture idd makes its own display; leave out --test and --output".into(),
-            );
-        }
-        if a.encoders
+    let driver = !a.test && a.output.is_none();
+    if driver
+        && a.encoders
             .as_ref()
             .is_some_and(|e| e != &[Pipeline::Native])
-        {
-            return Err("--capture idd needs the native encoder".into());
-        }
+    {
+        return Err(
+            "the display driver's frames go to the native encoder; nvenc and x264 need --output or --test"
+                .into(),
+        );
     }
     Ok(Args { list, server: a })
 }
 
 fn main() {
-    // The elevated helper the host starts to change VDD's settings
-    // (`--vdd-add-mode WxH@HZ`, `--vdd-set-count N`); handled before anything else.
-    if let Some(code) = vdd::helper_exit_code() {
-        exit(code);
-    }
     let args = parse_args().unwrap_or_else(|e| {
         eprintln!("{e}\n\n{USAGE}");
         exit(2);
@@ -140,7 +129,7 @@ fn list_outputs() {
         Ok(list) if list.is_empty() => println!("no displays found"),
         Ok(list) => {
             for o in list {
-                let tag = if o.is_virtual() { "  [virtual]" } else { "" };
+                let tag = if o.is_bredvid() { "  [bredvid]" } else { "" };
                 let primary = if o.primary { "  [primary]" } else { "" };
                 let id = if o.monitor_id.is_empty() {
                     "no monitor ID"

@@ -195,6 +195,17 @@ pub fn generate(
     edid
 }
 
+/// The EDID serial of the monitor a host keys with `session_id` (Bredvid's host: a hash of
+/// the device's ID). Windows names a monitor in its display database by the EDID's
+/// manufacturer, product and serial, so a device that gets the same serial on every
+/// connection, whichever connector slot it lands in, gets its saved position, scale and
+/// mode back. Never 0 (EDID's "no serial").
+#[must_use]
+pub const fn session_serial(session_id: u64) -> u32 {
+    let folded = (session_id as u32) ^ ((session_id >> 32) as u32);
+    if folded == 0 { 1 } else { folded }
+}
+
 /// The serial of an EDID the OS hands back (full or base block only); an error, never a
 /// panic, for a short buffer.
 pub fn get_serial(edid: &[u8]) -> Result<u32, core::array::TryFromSliceError> {
@@ -228,6 +239,30 @@ mod tests {
             b'A' - 1 + ((v >> 5) & 0x1F) as u8,
             b'A' - 1 + (v & 0x1F) as u8,
         ]
+    }
+
+    #[test]
+    fn a_session_keeps_its_serial_and_two_sessions_differ() {
+        let tab = 0x1234_5678_9abc_def0u64;
+        assert_eq!(session_serial(tab), 0x1234_5678 ^ 0x9abc_def0);
+        assert_eq!(session_serial(tab), session_serial(tab));
+        assert_ne!(session_serial(tab), session_serial(tab + 1));
+        // A key whose halves cancel still has a serial.
+        assert_eq!(session_serial(0xdead_beef_dead_beef), 1);
+        // The serial lands where the mode callbacks read it back.
+        let e = generate(
+            session_serial(tab),
+            ClientLuminance::default(),
+            Some((2560, 1600, 60_000)),
+        );
+        assert_eq!(get_serial(&e).unwrap(), session_serial(tab));
+        // The same session and mode always make the same EDID (Windows' key includes it).
+        let again = generate(
+            session_serial(tab),
+            ClientLuminance::default(),
+            Some((2560, 1600, 60_000)),
+        );
+        assert_eq!(e, again);
     }
 
     #[test]

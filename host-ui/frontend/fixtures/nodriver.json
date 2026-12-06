@@ -1,18 +1,15 @@
 {
   "host": {
-    "name": "JOCKE-PC",
+    "name": "STUDY-PC",
     "addresses": [
-      "10.0.1.176"
+      "192.168.1.10"
     ],
     "port": 7373,
     "version": "0.1.0"
   },
   "server_error": null,
   "driver": {
-    "found": false,
-    "device_name": "",
-    "width": 0,
-    "height": 0
+    "found": false
   },
   "displays": [
     {
@@ -43,7 +40,7 @@
     "device": "Galaxy Tab S6",
     "device_id": "3f2b9c1e-7d4a-4e8b-9a6f-0c1d2e3f4a5b",
     "reason": "failed",
-    "error": "no virtual display on this PC; run Bredvid Setup again to install it",
+    "error": "Bredvid's display driver isn't installed; run Bredvid Setup again",
     "started": false,
     "at": 1796522395
   },
@@ -68,8 +65,7 @@
     "bitrate_kbps": 20000,
     "fps": 0,
     "connect_on_usb": true,
-    "start_with_windows": false,
-    "match_resolution": true
+    "start_with_windows": false
   },
-  "log_path": "C:\\Users\\jocke\\AppData\\Roaming\\Bredvid\\bredvid.log"
+  "log_path": "C:\\Users\\study\\AppData\\Roaming\\Bredvid\\bredvid.log"
 }

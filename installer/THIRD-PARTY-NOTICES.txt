@@ -4,8 +4,9 @@ Bredvid for Windows: third-party notices
 The Bredvid installer puts these third-party programs in Bredvid's folder.
 Each keeps its own license, reproduced below.
 
-  1. Virtual Display Driver 26.12.3   driver\MttVDD.inf, .dll, mttvdd.cat   MIT
-  2. NefCon v1.21.1                   driver\nefconw.exe                    MIT
+  1. Bredvid display driver           driver\bredvid_display.inf, .dll, .cat,
+                                      driver\install-local.ps1   MIT or Apache 2.0
+  2. NefCon v1.21.1                   driver\nefconc.exe                    MIT
   3. Android SDK Platform-Tools 37.0.3
                      adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll   Apache 2.0 and others
   4. Mona Sans, the window's font (built into bredvid.exe)       SIL OFL 1.1
@@ -16,13 +17,26 @@ licenses; the full list is in the Cargo.lock files of the source repository,
 https://github.com/lindstrm/bredvid.
 
 ==============================================================================
-1. Virtual Display Driver 26.12.3
-   https://github.com/VirtualDrivers/Virtual-Display-Driver
+1. Bredvid display driver
+   https://github.com/lindstrm/bredvid/tree/main/driver
 ==============================================================================
 
-MIT License
+Bredvid's display driver (driver\bredvid_display.inf, bredvid_display.dll,
+bredvid_display.cat) and its install script (driver\install-local.ps1) are a
+renamed and changed copy of Rubylight's rubylight-vdisplay driver, which is
+based on punktfunk's pf-vdisplay. All of it is available under the MIT license
+(below) or the Apache License 2.0 (licenses\bredvid-display-LICENSE-APACHE.txt
+next to this file), at your option.
 
-Copyright (c) 2024 Virtual Display
+  Copyright (c) 2026 Ramazan Kara (Rubylight, https://github.com/RamazanKara/Rubylight)
+  Copyright (c) 2026 unom - Enrico Bühler (punktfunk, https://github.com/unom/punktfunk)
+  Copyright (c) Microsoft Corporation (windows-drivers-rs, built into the DLL)
+  Bredvid's changes: Copyright (c) 2026 Joachim Lindström
+
+The INF template also draws on MolotovCherry/virtual-display-rs (MIT) and
+SudoVDA's control-device DACL.
+
+MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

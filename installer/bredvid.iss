@@ -8,16 +8,19 @@
 ;   - bredvid.exe (tray app), bredvid-host.exe (console host, for diagnostics),
 ;     adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll next to them (the host looks
 ;     for adb next to its exe first), THIRD-PARTY-NOTICES.txt and licenses\.
-;   - {app}\driver: the Virtual Display Driver (MttVDD.inf/.cat/.dll), its
-;     signing certificate, nefconw.exe and the vdd_settings.xml template.
+;   - {app}\driver: Bredvid's display driver package (bredvid_display.inf/.dll/
+;     .cat, unsigned), install-local.ps1 and nefconc.exe, from the zip of a
+;     GitHub Actions run of .github/workflows/driver.yml that a pre-release
+;     holds (installer/deps.lock).
 ;   - firewall: inbound allow rules (TCP and UDP, private and domain networks)
 ;     for both exes.
-;   - VDD's settings file: VDD's default plus tablet/phone sizes, only if there
-;     is none yet; local Users may modify it and its folder (Bredvid adds sizes
-;     without admin rights). When Setup installs the driver, its settings (and
-;     logs) live in C:\ProgramData\Bredvid\Display (VDDPATH), so nothing named
-;     VirtualDisplayDriver shows up on C:\.
-;   - the driver, only when no Root\MttVDD device exists yet.
+;   - an older Bredvid's Virtual Display Driver (the one it installed itself,
+;     VDDPATH = C:\ProgramData\Bredvid\Display) is removed, with its publisher
+;     certificate and that folder. A VDD the user installed is left alone.
+;   - the driver: install-local.ps1 signs the package with a certificate made
+;     on this PC (its key is deleted), trusts it and installs it, run hidden.
+;     If Windows refuses it (Smart App Control, S mode, App Control) or it
+;     fails, Setup says why and still finishes.
 ; Start with Windows belongs to the app (settings.json -> HKCU Run "Bredvid");
 ; the installer only removes that value on uninstall.
 
@@ -50,7 +53,9 @@ DisableReadyPage=yes
 DisableWelcomePage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+; Windows 11 23H2 (build 22631): the driver needs IddCx 1.10, and without it Bredvid has
+; nothing to show.
+MinVersion=10.0.22631
 PrivilegesRequired=admin
 WizardStyle=modern
 SetupIconFile={#BuildDir}\bredvid.ico
@@ -72,10 +77,26 @@ OutputBaseFilename=bredvid-setup-{#AppVersion}
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-SelectTasksLabel2=Setup also installs a virtual display driver (the extra monitor your tablet shows) if needed, and lets Bredvid through Windows Firewall on private networks.
+SelectTasksLabel2=Setup also installs Bredvid's display driver (it makes the extra display your tablet shows) and lets Bredvid through Windows Firewall on private networks.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+; What an older Bredvid put in {app}\driver for the Virtual Display Driver.
+Type: files; Name: "{app}\driver\MttVDD.inf"
+Type: files; Name: "{app}\driver\MttVDD.cat"
+Type: files; Name: "{app}\driver\MttVDD.dll"
+Type: files; Name: "{app}\driver\nefconw.exe"
+Type: files; Name: "{app}\driver\vdd_settings.xml"
+Type: files; Name: "{app}\driver\nefcon-*.log"
+Type: filesandordirs; Name: "{app}\driver\certs"
+
+[UninstallDelete]
+; install-local.ps1's own leftovers, and the folder if an older Setup made it.
+Type: files; Name: "{app}\driver\*.log"
+Type: dirifempty; Name: "{app}\driver"
+Type: dirifempty; Name: "{app}"
 
 [Files]
 Source: "{#BuildDir}\app\bredvid.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -94,19 +115,24 @@ Name: "{autodesktop}\Bredvid"; Filename: "{app}\bredvid.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\bredvid.exe"; Description: "{cm:LaunchProgram,Bredvid}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
-[UninstallDelete]
-Type: files; Name: "{app}\driver\nefcon-*.log"
-
 [Code]
 const
+  { The README section on the driver: what it needs, why it may not install. }
+  DriverHelp = 'https://github.com/lindstrm/bredvid#the-display-driver';
+  { What install-local.ps1 records: LocalSigner, the certificate it trusted, once an
+    install worked; the key goes with -Uninstall. }
+  DriverStateKey = 'SOFTWARE\Bredvid\Display';
+  { An older Bredvid's Virtual Display Driver. }
   VddHardwareId = 'Root\MttVDD';
-  { The Display device class; nefcon needs it to remove the device node. }
+  { The Display device class; nefcon needs it to remove a device node. }
   DisplayClassGuid = '4D36E968-E325-11CE-BFC1-08002BE10318';
   VddRegKey = 'SOFTWARE\MikeTheTech\VirtualDisplayDriver';
-  VddDefaultDir = 'C:\VirtualDisplayDriver';
-  { Where a driver Setup installs keeps its settings and logs. }
+  { Where a VDD that an older Bredvid Setup installed kept its settings and
+    logs (its VDDPATH). Only such a VDD is removed. }
   BredvidVddDir = '{commonappdata}\Bredvid\Display';
-  VddReleases = 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases';
+  { The SignPath Foundation certificate that signed VDD 26.12.3's catalog,
+    which an older Setup added to TrustedPublisher (sha1 thumbprint). }
+  VddPublisher = '3CF8CF26D8BA266C3A483AB7D26D4A818E317D76';
   EnumRoot = 'SYSTEM\CurrentControlSet\Enum\ROOT';
   { What tauri-plugin-autostart writes (value name = the product name). }
   RunKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Run';
@@ -117,6 +143,9 @@ const
 
 var
   RestartForDriver: Boolean;
+  // Publisher certificates an older Setup left in the driver folder's certs
+  // (their file names are the thumbprints), read before [InstallDelete] removes them.
+  OldVddCerts: TArrayOfString;
 
 { Runs a console program without a window and waits for it. Returns its exit
   code, or -1 if it didn't start. Both go to the setup log. }
@@ -156,7 +185,148 @@ begin
     Log(Prefix + '(no log at ' + Path + ')');
 end;
 
-{ ---------------------------------------------------------------- VDD }
+{ ---------------------------------------------------------------- the driver }
+
+{ For a PowerShell string in single quotes. }
+function PsQuote(const S: String): String;
+begin
+  Result := S;
+  StringChangeEx(Result, '''', '''''', True);
+  Result := '''' + Result + '''';
+end;
+
+{ The text after Marker on the first line that has it, trimmed; '' if none. }
+function AfterMarker(const Lines: TArrayOfString; const Marker: String): String;
+var
+  I, P: Integer;
+begin
+  Result := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    P := Pos(Marker, Lines[I]);
+    if P > 0 then
+    begin
+      Result := Trim(Copy(Lines[I], P + Length(Marker), Length(Lines[I])));
+      Exit;
+    end;
+  end;
+end;
+
+function HasLine(const Lines: TArrayOfString; const Wanted: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+    if Trim(Lines[I]) = Wanted then
+    begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+{ Runs install-local.ps1 (Extra: '' to install, '-Uninstall' to remove) hidden,
+  with -InstallerBestEffort, so a refusal or failure comes back as one line
+  (DRIVER_UNSUPPORTED: or DRIVER_FAILED:) instead of an error: copies its
+  output into the setup log ("driver: ..."), then returns why it refused
+  (Unsupported) or failed (Failed), both '' when it worked. Without such a
+  line, a script that didn't run to its end still counts as failed: a non-zero
+  exit code, no LocalSigner in DriverStateKey after an install, or the key
+  still there after an uninstall. }
+function RunDriverScript(const Extra: String; var Unsupported, Failed: String): Boolean;
+var
+  Script, OutLog, Params: String;
+  Lines: TArrayOfString;
+  Code: Integer;
+begin
+  Unsupported := '';
+  Failed := '';
+  Script := ExpandConstant('{app}\driver\install-local.ps1');
+  OutLog := ExpandConstant('{tmp}\install-driver.log');
+  DeleteFile(OutLog);
+  { Every stream into one UTF-8 file that Setup can read; wide lines unwrapped. }
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ' + PsQuote(Script) +
+    ' ' + Extra + ' -InstallerBestEffort *>&1 | Out-File -LiteralPath ' + PsQuote(OutLog) +
+    ' -Encoding utf8 -Width 4096"';
+  Code := RunHidden(SysTool('WindowsPowerShell\v1.0\powershell.exe'), Params);
+  LogFileLines(OutLog, 'driver: ');
+  if not LoadStringsFromFile(OutLog, Lines) then
+    SetArrayLength(Lines, 0);
+  if HasLine(Lines, 'RESTART_REQUIRED') then
+    RestartForDriver := True;
+  Unsupported := AfterMarker(Lines, 'DRIVER_UNSUPPORTED:');
+  Failed := AfterMarker(Lines, 'DRIVER_FAILED:');
+  if (Unsupported = '') and (Failed = '') then
+  begin
+    if Code = -1 then
+      Failed := 'Windows PowerShell did not start'
+    else if not FileExists(OutLog) then
+      { Out-File makes the file even when the script prints nothing. }
+      Failed := Format('Windows PowerShell did not run the script (exit code %d)', [Code])
+    else if Code <> 0 then
+      Failed := Format('the driver script ended with exit code %d', [Code])
+    else if Extra = '' then
+    begin
+      if not RegValueExists(HKLM64, DriverStateKey, 'LocalSigner') then
+        Failed := 'the install script did not finish';
+    end
+    else if RegKeyExists(HKLM64, DriverStateKey) then
+      Failed := 'the removal script did not finish';
+  end;
+  Result := (Unsupported = '') and (Failed = '');
+end;
+
+{ Signs the driver package with a certificate made on this PC and installs it
+  (install-local.ps1). A refusal or a failure doesn't stop Setup: Bredvid is
+  installed either way, it just can't add a display until the driver is there. }
+procedure InstallDriver();
+var
+  Unsupported, Failed: String;
+begin
+  WizardForm.StatusLabel.Caption := 'Installing Bredvid''s display driver...';
+  if RunDriverScript('', Unsupported, Failed) then
+  begin
+    Log('Driver: installed');
+    Exit;
+  end;
+  if Unsupported <> '' then
+  begin
+    Log('Driver: Windows refuses it here: ' + Unsupported);
+    SuppressibleMsgBox('Bredvid is installed, but Windows won''t take its display driver on this PC, so Bredvid can''t add a display for your tablet yet.' + #13#10#13#10 +
+      Unsupported + #13#10#13#10 + 'More about it: ' + DriverHelp,
+      mbError, MB_OK, IDOK);
+  end
+  else
+  begin
+    Log('Driver: install failed: ' + Failed);
+    SuppressibleMsgBox('Bredvid is installed, but its display driver could not be installed (' + Failed + ').' + #13#10#13#10 +
+      'Bredvid needs it to give your tablet a display. Run Setup again; if it fails again, the details are in the setup log: ' +
+      ExpandConstant('{log}') + #13#10#13#10 + 'More about it: ' + DriverHelp,
+      mbError, MB_OK, IDOK);
+  end;
+end;
+
+{ Uninstall: the device, every package and the certificate install-local.ps1
+  trusted. }
+procedure RemoveDriver();
+var
+  Unsupported, Failed: String;
+begin
+  if RunDriverScript('-Uninstall', Unsupported, Failed) then
+  begin
+    RegDeleteKeyIfEmpty(HKLM64, 'SOFTWARE\Bredvid');
+    Log('Driver: removed');
+  end
+  else
+  begin
+    Log('Driver: removing it failed: ' + Failed + Unsupported);
+    SuppressibleMsgBox('Bredvid''s display driver could not be removed (' + Failed + Unsupported + ').' + #13#10#13#10 +
+      'Remove it in Device Manager: Display adapters, Bredvid Display, Uninstall device, with "Attempt to remove the driver" ticked.',
+      mbError, MB_OK, IDOK);
+  end;
+end;
+
+{ ---------------------------------------------------------------- an older Bredvid's VDD }
 
 function MultiSzHas(const Data, Wanted: String): Boolean;
 begin
@@ -165,9 +335,8 @@ end;
 
 { True if a Virtual Display Driver device node exists, working or not. It reads
   the PnP device tree in the registry (HKLM\SYSTEM\CurrentControlSet\Enum\ROOT\
-  <class>\<instance>, value HardwareID) instead of running pnputil, whose
-  /deviceid filter older Windows 10 builds don't have. VDD's INF lists the
-  hardware IDs Root\MttVDD and MttVDD. }
+  <class>\<instance>, value HardwareID). VDD's INF lists the hardware IDs
+  Root\MttVDD and MttVDD. }
 function VddDevicePresent(): Boolean;
 var
   Classes, Instances: TArrayOfString;
@@ -176,10 +345,7 @@ var
 begin
   Result := False;
   if not RegGetSubkeyNames(HKLM64, EnumRoot, Classes) then
-  begin
-    Log('VDD check: cannot read HKLM\' + EnumRoot);
     Exit;
-  end;
   for I := 0 to GetArrayLength(Classes) - 1 do
     if RegGetSubkeyNames(HKLM64, EnumRoot + '\' + Classes[I], Instances) then
       for J := 0 to GetArrayLength(Instances) - 1 do
@@ -193,184 +359,95 @@ begin
           Exit;
         end;
       end;
-  Log('VDD check: no ' + VddHardwareId + ' device');
 end;
 
-{ VDD reads <VDDPATH>\vdd_settings.xml; VDDPATH defaults to C:\VirtualDisplayDriver. }
-function VddDir(): String;
-begin
-  if not RegQueryStringValue(HKLM64, VddRegKey, 'VDDPATH', Result) then
-    Result := '';
-  Result := Trim(Result);
-  if Result = '' then
-    Result := VddDefaultDir;
-  Result := RemoveBackslashUnlessRoot(Result);
-end;
-
-function VddDirIsBredvids(): Boolean;
-begin
-  Result := CompareText(VddDir(), ExpandConstant(BredvidVddDir)) = 0;
-end;
-
-{ A driver Setup installs keeps its settings and logs in Bredvid's folder, not
-  C:\VirtualDisplayDriver. VDD reads VDDPATH when it starts, so this runs before
-  the driver installs. A VDD that was there before Setup keeps its place. }
-procedure PointVddAtBredvid();
+{ Whether VDD's VDDPATH points at the folder an older Bredvid Setup made: then
+  that Setup installed this VDD, and it goes. Anything else is the user's own. }
+function VddIsBredvids(): Boolean;
 var
   Dir: String;
 begin
-  Dir := ExpandConstant(BredvidVddDir);
-  if RegWriteStringValue(HKLM64, VddRegKey, 'VDDPATH', Dir) then
-    Log('VDD settings: VDDPATH set to ' + Dir)
-  else
-    Log('VDD settings: could not set VDDPATH; the driver will use ' + VddDefaultDir);
-end;
-
-{ Uninstall: Bredvid's copy of the driver's settings goes with the driver (a
-  kept driver still reads it). Leaves a VDDPATH that points anywhere else. }
-procedure RemoveBredvidVddDir();
-begin
-  if not VddDirIsBredvids() then
+  Result := False;
+  if not RegQueryStringValue(HKLM64, VddRegKey, 'VDDPATH', Dir) then
     Exit;
-  DelTree(ExpandConstant(BredvidVddDir), True, True, True);
-  RemoveDir(ExpandConstant('{commonappdata}\Bredvid'));
-  RegDeleteValue(HKLM64, VddRegKey, 'VDDPATH');
-  RegDeleteKeyIfEmpty(HKLM64, VddRegKey);
-  RegDeleteKeyIfEmpty(HKLM64, 'SOFTWARE\MikeTheTech');
-  Log('VDD settings: removed ' + ExpandConstant(BredvidVddDir) + ' and VDDPATH');
+  Dir := RemoveBackslashUnlessRoot(Trim(Dir));
+  Result := CompareText(Dir, ExpandConstant(BredvidVddDir)) = 0;
 end;
 
-{ Writes VDD's settings file (VDD's default plus tablet and phone sizes) only
-  if there is none: a user's own file is never replaced. Either way, local
-  Users get modify rights on it and its folder, so Bredvid can add a device's
-  size later without admin rights. Runs before the driver installs, so the
-  driver's first start already offers these sizes. }
-procedure PrepareVddSettings();
+procedure RememberOldVddCerts();
 var
-  Dir, Path: String;
-begin
-  Dir := VddDir();
-  Path := Dir + '\vdd_settings.xml';
-  if FileExists(Path) then
-    Log('VDD settings: keeping the existing ' + Path)
-  else
-  begin
-    if not ForceDirectories(Dir) then
-    begin
-      Log('VDD settings: could not create ' + Dir);
-      Exit;
-    end;
-    if not CopyFile(ExpandConstant('{app}\driver\vdd_settings.xml'), Path, True) then
-    begin
-      Log('VDD settings: could not write ' + Path);
-      Exit;
-    end;
-    Log('VDD settings: wrote ' + Path);
-  end;
-  { *S-1-5-32-545 = the local Users group, by SID so it works in any language.
-    The folder too, inherited: Bredvid writes a temp file next to the settings
-    and renames it over them, and the new file takes the folder's rights. }
-  if RunHidden(SysTool('icacls.exe'), '"' + Dir + '" /grant *S-1-5-32-545:(OI)(CI)(M)') <> 0 then
-    Log('VDD settings: could not let Users modify ' + Dir + '; Bredvid will need admin rights to add sizes');
-  if RunHidden(SysTool('icacls.exe'), '"' + Path + '" /grant *S-1-5-32-545:(M)') <> 0 then
-    Log('VDD settings: could not let Users modify ' + Path + '; Bredvid will need admin rights to add sizes');
-end;
-
-procedure ForEachCert(const Verb: String);
-var
-  CertDir: String;
   Rec: TFindRec;
+  N: Integer;
 begin
-  CertDir := ExpandConstant('{app}\driver\certs');
-  if FindFirst(CertDir + '\*.cer', Rec) then
+  SetArrayLength(OldVddCerts, 0);
+  if FindFirst(ExpandConstant('{app}\driver\certs\*.cer'), Rec) then
   try
     repeat
-      if Verb = 'add' then
-        { Trust the driver's publisher (SignPath Foundation) so Windows installs
-          it without asking "Would you like to install this device software?". }
-        RunHidden(SysTool('certutil.exe'), '-f -addstore TrustedPublisher "' + CertDir + '\' + Rec.Name + '"')
-      else
-        { The file name is the certificate's SHA-1 thumbprint. }
-        RunHidden(SysTool('certutil.exe'), '-delstore TrustedPublisher ' + ChangeFileExt(Rec.Name, ''));
+      N := GetArrayLength(OldVddCerts);
+      SetArrayLength(OldVddCerts, N + 1);
+      OldVddCerts[N] := ChangeFileExt(Rec.Name, '');
     until not FindNext(Rec);
   finally
     FindClose(Rec);
   end;
 end;
 
-{ Installs VDD with nefcon, the same way VDD's own silent-install script does,
-  unless a VDD device already exists (then it's left alone, whatever its
-  version). A failure doesn't stop the install: Bredvid itself is fine without
-  the driver, it just has nothing to show until the driver is there. }
-procedure InstallVdd();
+procedure UntrustVddPublisher();
 var
-  DriverDir, NefconLog, Why: String;
-  Code: Integer;
+  I: Integer;
 begin
-  if VddDevicePresent() then
-  begin
-    Log('VDD: already installed, left as it is');
-    Exit;
-  end;
-  WizardForm.StatusLabel.Caption := 'Installing the virtual display...';
-  DriverDir := ExpandConstant('{app}\driver');
-  NefconLog := DriverDir + '\nefcon-install.log';
-  DeleteFile(NefconLog);
-  ForEachCert('add');
-  Code := RunHidden(DriverDir + '\nefconw.exe',
-    'install "' + DriverDir + '\MttVDD.inf" "' + VddHardwareId + '" --no-duplicates' +
-    ' --default-log-file="' + NefconLog + '"');
-  LogFileLines(NefconLog, '  nefcon: ');
-  if Code = 3010 then
-  begin
-    Log('VDD: installed; Windows wants a restart');
-    RestartForDriver := True;
-    Code := 0;
-  end;
-  if (Code = 0) and VddDevicePresent() then
-  begin
-    Log('VDD: installed');
-    Exit;
-  end;
-  if Code = -1 then
-    Why := 'the installer tool did not start'
-  else if Code = 0 then
-    Why := 'no driver device appeared'
-  else
-    Why := Format('error %d, 0x%.8x', [Code, Code]);
-  Log('VDD: install failed: ' + Why);
-  SuppressibleMsgBox('Bredvid is installed, but its virtual display driver could not be installed (' + Why + ').' + #13#10#13#10 +
-    'Bredvid needs it to give your tablet a screen. Run Setup again; if it fails again, the details are in the setup log: ' +
-    ExpandConstant('{log}') + #13#10#13#10 +
-    'The driver is the Virtual Display Driver (' + VddReleases + '), if you want to install it by hand.',
-    mbError, MB_OK, IDOK);
+  RunHidden(SysTool('certutil.exe'), '-delstore TrustedPublisher ' + VddPublisher);
+  for I := 0 to GetArrayLength(OldVddCerts) - 1 do
+    if CompareText(OldVddCerts[I], VddPublisher) <> 0 then
+      RunHidden(SysTool('certutil.exe'), '-delstore TrustedPublisher ' + OldVddCerts[I]);
 end;
 
-{ Uninstall: removes the device node(s) and, when no device uses it anymore,
-  the driver package from the driver store; then the publisher certificate.
-  True if the device is gone. }
-function RemoveVdd(): Boolean;
+procedure RemoveBredvidVddDir();
+begin
+  DelTree(ExpandConstant(BredvidVddDir), True, True, True);
+  RemoveDir(ExpandConstant('{commonappdata}\Bredvid'));
+  RegDeleteValue(HKLM64, VddRegKey, 'VDDPATH');
+  RegDeleteKeyIfEmpty(HKLM64, VddRegKey);
+  RegDeleteKeyIfEmpty(HKLM64, 'SOFTWARE\MikeTheTech');
+  Log('VDD: removed ' + ExpandConstant(BredvidVddDir) + ' and VDDPATH');
+end;
+
+{ Upgrade: Bredvid doesn't use the Virtual Display Driver any more. The one an
+  older Setup installed goes (device, publisher certificate, its folder); one
+  the user installed stays, it's theirs. A failure doesn't stop Setup. }
+procedure RemoveOldVdd();
 var
   NefconLog: String;
   Code: Integer;
 begin
-  NefconLog := ExpandConstant('{tmp}\nefcon-remove.log');
-  Code := RunHidden(ExpandConstant('{app}\driver\nefconw.exe'),
-    '--remove-device-node --hardware-id ' + VddHardwareId + ' --class-guid ' + DisplayClassGuid +
-    ' --default-log-file="' + NefconLog + '"');
-  LogFileLines(NefconLog, '  nefcon: ');
-  Result := (Code = 0) or (Code = 3010);
-  if Result then
+  if not VddIsBredvids() then
   begin
-    ForEachCert('delete');
+    if VddDevicePresent() then
+      Log('VDD: installed by someone else (VDDPATH is not Bredvid''s folder), left alone');
+    Exit;
+  end;
+  if VddDevicePresent() then
+  begin
+    WizardForm.StatusLabel.Caption := 'Removing the virtual display an older Bredvid installed...';
+    NefconLog := ExpandConstant('{tmp}\nefcon-remove-vdd.log');
+    Code := RunHidden(ExpandConstant('{app}\driver\nefconc.exe'),
+      '--remove-device-node --hardware-id ' + VddHardwareId + ' --class-guid ' + DisplayClassGuid +
+      ' --default-log-file="' + NefconLog + '"');
+    LogFileLines(NefconLog, '  nefcon: ');
     if Code = 3010 then
       RestartForDriver := True;
-    Log('VDD: removed');
-  end
-  else
-    SuppressibleMsgBox(Format('The virtual display driver could not be removed (error %d).', [Code]) + #13#10#13#10 +
-      'Remove it in Device Manager: Display adapters, Virtual Display Driver, Uninstall device.',
-      mbError, MB_OK, IDOK);
+    if (Code <> 0) and (Code <> 3010) then
+    begin
+      Log(Format('VDD: could not remove it (exit code %d); kept its settings folder', [Code]));
+      SuppressibleMsgBox(Format('The Virtual Display Driver that an older Bredvid installed could not be removed (error %d). Bredvid doesn''t need it any more.', [Code]) + #13#10#13#10 +
+        'Remove it in Device Manager: Display adapters, Virtual Display Driver, Uninstall device.',
+        mbError, MB_OK, IDOK);
+      Exit;
+    end;
+    Log('VDD: removed the device an older Bredvid installed');
+  end;
+  UntrustVddPublisher();
+  RemoveBredvidVddDir();
 end;
 
 { ---------------------------------------------------------------- firewall }
@@ -398,12 +475,14 @@ end;
 { ---------------------------------------------------------------- the app }
 
 { Ends a running Bredvid (all users) and the adb server it started from the
-  install folder (adb keeps running after Bredvid exits and would lock adb.exe). }
+  install folder (adb keeps running after Bredvid exits and would lock adb.exe).
+  A running Bredvid also holds its displays, which the driver step changes. }
 procedure StopBredvid();
 var
   Adb: String;
 begin
   RunHidden(SysTool('taskkill.exe'), '/F /IM bredvid.exe');
+  RunHidden(SysTool('taskkill.exe'), '/F /IM bredvid-host.exe');
   Adb := ExpandConstant('{app}\adb.exe');
   if FileExists(Adb) then
     RunHidden(Adb, 'kill-server');
@@ -421,41 +500,21 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssInstall then
+    RememberOldVddCerts()
+  else if CurStep = ssPostInstall then
   begin
     WizardForm.StatusLabel.Caption := 'Letting Bredvid through Windows Firewall...';
     AddFirewallRule(FirewallRuleApp, ExpandConstant('{app}\bredvid.exe'));
     AddFirewallRule(FirewallRuleHost, ExpandConstant('{app}\bredvid-host.exe'));
-    WizardForm.StatusLabel.Caption := 'Preparing the virtual display''s settings...';
-    if not VddDevicePresent() then
-      PointVddAtBredvid();
-    PrepareVddSettings();
-    InstallVdd();
+    RemoveOldVdd();
+    InstallDriver();
   end;
 end;
 
 function NeedRestart(): Boolean;
 begin
   Result := RestartForDriver;
-end;
-
-{ Asks whether to remove VDD too (default No). A silent uninstall keeps it,
-  unless the command line says /REMOVEVDD=yes (or =no to skip the question). }
-function WantVddRemoved(): Boolean;
-var
-  Answer, Kept: String;
-begin
-  Answer := Lowercase(ExpandConstant('{param:REMOVEVDD|}'));
-  if VddDirIsBredvids() then
-    Kept := 'Its settings go with it.'
-  else
-    Kept := 'Its settings file (' + VddDir() + '\vdd_settings.xml) stays either way.';
-  if Answer <> '' then
-    Result := (Answer = 'yes') or (Answer = '1')
-  else
-    Result := SuppressibleMsgBox('Also remove the virtual display driver?' + #13#10#13#10 +
-      'Choose No if other programs use the virtual display. ' + Kept,
-      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -473,18 +532,7 @@ begin
     RegDeleteValue(HKLM64, RunKey, RunValue);
     RegDeleteValue(HKLM64, StartupApprovedKey, RunValue);
     Log('Removed the start-with-Windows values (Run\' + RunValue + '), if there were any');
-    if VddDevicePresent() then
-    begin
-      if WantVddRemoved() then
-      begin
-        if RemoveVdd() then
-          RemoveBredvidVddDir();
-      end
-      else
-        Log('VDD: kept');
-    end
-    else
-      RemoveBredvidVddDir();
+    RemoveDriver();
   end;
 end;
 
