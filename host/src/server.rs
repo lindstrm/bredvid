@@ -111,6 +111,10 @@ pub struct SessionInfo {
     pub client_width: u32,
     pub client_height: u32,
     pub client_fps: u32,
+    /// The device's screen in millimetres, from its HELLO; 0 from apps that
+    /// don't say.
+    pub client_width_mm: u32,
+    pub client_height_mm: u32,
     /// The streamed display's device name (`\\.\DISPLAY11`); `None` for the
     /// test pattern. Windows can rename it; `display_id` stays.
     pub display: Option<String>,
@@ -886,8 +890,13 @@ fn run_session(
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut w = BufWriter::with_capacity(1 << 16, stream.try_clone()?);
+    let mm = if hello.width_mm > 0 && hello.height_mm > 0 {
+        format!(" ({}x{} mm)", hello.width_mm, hello.height_mm)
+    } else {
+        String::new()
+    };
     ctx.log(format!(
-        "  {} wants {}x{} at {} Hz",
+        "  {} wants {}x{} at {} Hz{mm}",
         pairing::clean_name(&hello.name),
         hello.width,
         hello.height,
@@ -943,6 +952,8 @@ fn run_session(
         client_width: hello.width,
         client_height: hello.height,
         client_fps: hello.fps,
+        client_width_mm: hello.width_mm,
+        client_height_mm: hello.height_mm,
         display,
         display_id,
         width,

@@ -96,6 +96,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             .map(|k| to_hex(&pairing::auth_tag(k, &nonce, &device_id))),
         device_id,
         pair_code: opts.code.clone(),
+        width_mm: 0,
+        height_mm: 0,
     };
     println!(
         "hello: device {}, auth {}, code {}",

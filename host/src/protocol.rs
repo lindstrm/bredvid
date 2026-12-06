@@ -60,6 +60,13 @@ pub struct Hello {
     /// The 6-digit code shown on the PC, when the user typed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair_code: Option<String>,
+    /// The screen's physical size in millimetres, in the same orientation as
+    /// `width` and `height`; 0 from apps that don't say. The PC window draws
+    /// the device to scale with it.
+    #[serde(default)]
+    pub width_mm: u32,
+    #[serde(default)]
+    pub height_mm: u32,
 }
 
 fn default_fps() -> u32 {
@@ -208,6 +215,7 @@ mod tests {
             serde_json::from_str(r#"{"proto":1,"name":"Tab","width":2560,"height":1600}"#).unwrap();
         assert_eq!(hello.proto, 1);
         assert!(hello.device_id.is_empty() && hello.auth.is_none() && hello.pair_code.is_none());
+        assert_eq!((hello.width_mm, hello.height_mm), (0, 0));
         let json = serde_json::to_string(&Hello {
             proto: PROTO_VERSION,
             name: "probe".into(),
@@ -217,11 +225,22 @@ mod tests {
             device_id: "d".into(),
             auth: None,
             pair_code: None,
+            width_mm: 0,
+            height_mm: 0,
         })
         .unwrap();
         assert!(
             !json.contains("auth") && !json.contains("pair_code"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn hello_carries_the_screens_size_in_millimetres() {
+        let hello: Hello = serde_json::from_str(
+            r#"{"proto":2,"name":"Tab","width":2560,"height":1600,"width_mm":227,"height_mm":142}"#,
+        )
+        .unwrap();
+        assert_eq!((hello.width_mm, hello.height_mm), (227, 142));
     }
 }

@@ -21,7 +21,9 @@
       "width": 2560,
       "height": 1440,
       "primary": true,
-      "is_virtual": false
+      "is_virtual": false,
+      "width_mm": 597,
+      "height_mm": 336
     },
     {
       "index": 2,
@@ -32,7 +34,9 @@
       "width": 2560,
       "height": 1440,
       "primary": false,
-      "is_virtual": false
+      "is_virtual": false,
+      "width_mm": 597,
+      "height_mm": 336
     },
     {
       "index": 3,
@@ -43,7 +47,9 @@
       "width": 2560,
       "height": 1600,
       "primary": false,
-      "is_virtual": true
+      "is_virtual": true,
+      "width_mm": 227,
+      "height_mm": 142
     }
   ],
   "sessions": [
@@ -55,6 +61,8 @@
       "client_width": 2560,
       "client_height": 1600,
       "client_fps": 60,
+      "client_width_mm": 227,
+      "client_height_mm": 142,
       "display": "\\\\.\\DISPLAY11",
       "display_id": "MONITOR\\BVD0001\\{4d36e96e-e325-11ce-bfc1-08002be10318}\\0004",
       "width": 2560,

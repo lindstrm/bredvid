@@ -5,7 +5,8 @@ status::tests::fixtures_match_the_snapshot_exactly checks them against the types
 
 Real (from the 2026-12-05/06 runs): RTX 4070 SUPER, "NVIDIA H.264 Encoder MFT", two LG
 2560x1440 monitors, the Tab S6 at 2560x1600/60 Hz on a "Bredvid" display of Bredvid's
-driver, the Pixel 10 Pro at 2410x1080. Made up (the repo is public): the PC name
+driver, the Pixel 10 Pro at 2410x1080. Sizes in mm: 27" panels (597x336), the Tab S6's
+10.5" screen (227x142) and the Pixel 10 Pro's at that resolution (146x65). Made up (the repo is public): the PC name
 STUDY-PC, its address 192.168.1.10, the user folder. Guessed: the LG monitors' EDID
 name, DISPLAY1/2/11/12, the monitor IDs' instance numbers, device IDs and times, and
 (two-devices) the Pixel's display right of the Tab's and its Wi-Fi address.
@@ -28,7 +29,7 @@ PIXEL_DISPLAY_ID = "MONITOR\\BVD0001\\{4d36e96e-e325-11ce-bfc1-08002be10318}\\00
 PIXEL_ID = "9b6e2d47-1c3a-4f0e-8d5b-7a2c9e1f6b30"
 
 
-def display(index, name, device, x, w, h, primary=False, virtual=False):
+def display(index, name, device, x, w, h, mm, primary=False, virtual=False):
     return {
         "index": index,
         "name": name,
@@ -39,15 +40,18 @@ def display(index, name, device, x, w, h, primary=False, virtual=False):
         "height": h,
         "primary": primary,
         "is_virtual": virtual,
+        # A monitor's from its EDID; a display of Bredvid's gets its device's.
+        "width_mm": mm[0],
+        "height_mm": mm[1],
     }
 
 
-LG1 = display(1, "LG ULTRAGEAR", "\\\\.\\DISPLAY1", 0, 2560, 1440, primary=True)
-LG2 = display(2, "LG ULTRAGEAR", "\\\\.\\DISPLAY2", 2560, 2560, 1440)
+LG1 = display(1, "LG ULTRAGEAR", "\\\\.\\DISPLAY1", 0, 2560, 1440, (597, 336), primary=True)
+LG2 = display(2, "LG ULTRAGEAR", "\\\\.\\DISPLAY2", 2560, 2560, 1440, (597, 336))
 # The display the driver makes for the Tab while it's connected ("Bredvid" in its EDID).
-TAB_DISPLAY = display(3, "Bredvid", "\\\\.\\DISPLAY11", 5120, 2560, 1600, virtual=True)
+TAB_DISPLAY = display(3, "Bredvid", "\\\\.\\DISPLAY11", 5120, 2560, 1600, (227, 142), virtual=True)
 # And for the Pixel when it joins.
-PIXEL_DISPLAY = display(4, "Bredvid", "\\\\.\\DISPLAY12", 7680, 2410, 1080, virtual=True)
+PIXEL_DISPLAY = display(4, "Bredvid", "\\\\.\\DISPLAY12", 7680, 2410, 1080, (146, 65), virtual=True)
 
 BASE = {
     "host": {"name": "STUDY-PC", "addresses": ["192.168.1.10"], "port": 7373, "version": "0.1.0"},
@@ -75,6 +79,8 @@ SESSION = {
     "client_width": 2560,
     "client_height": 1600,
     "client_fps": 60,
+    "client_width_mm": 227,
+    "client_height_mm": 142,
     "display": "\\\\.\\DISPLAY11",
     "display_id": TAB_DISPLAY_ID,
     "width": 2560,
@@ -96,6 +102,8 @@ PIXEL_SESSION = {
     "client_width": 2410,
     "client_height": 1080,
     "client_fps": 60,
+    "client_width_mm": 146,
+    "client_height_mm": 65,
     "display": "\\\\.\\DISPLAY12",
     "display_id": PIXEL_DISPLAY_ID,
     "width": 2410,

@@ -21,7 +21,9 @@
       "width": 2560,
       "height": 1440,
       "primary": true,
-      "is_virtual": false
+      "is_virtual": false,
+      "width_mm": 597,
+      "height_mm": 336
     },
     {
       "index": 2,
@@ -32,7 +34,9 @@
       "width": 2560,
       "height": 1440,
       "primary": false,
-      "is_virtual": false
+      "is_virtual": false,
+      "width_mm": 597,
+      "height_mm": 336
     }
   ],
   "sessions": [],

@@ -58,6 +58,11 @@ pub struct Display {
     pub primary: bool,
     /// A display Bredvid's driver made for a connected device (EDID `BVD0001`).
     pub is_virtual: bool,
+    /// The physical size in millimetres: the monitor's EDID, or for a display
+    /// of Bredvid's what its device said; 0 if unknown. The desk draws a
+    /// device to scale beside the monitors with it.
+    pub width_mm: u32,
+    pub height_mm: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,16 +125,30 @@ pub fn build(p: Parts) -> Status {
         .outputs
         .iter()
         .zip(1..)
-        .map(|(o, index)| Display {
-            index,
-            name: o.name.clone(),
-            device_name: o.device_name.clone(),
-            x: o.x,
-            y: o.y,
-            width: o.width,
-            height: o.height,
-            primary: o.primary,
-            is_virtual: o.is_bredvid(),
+        .map(|(o, index)| {
+            // The EDID of a display of Bredvid's has a made-up size; its
+            // device says the real one.
+            let (width_mm, height_mm) = if o.is_bredvid() {
+                p.sessions
+                    .iter()
+                    .find(|s| s.display_id.as_deref() == Some(o.id()))
+                    .map_or((0, 0), |s| (s.client_width_mm, s.client_height_mm))
+            } else {
+                (o.width_mm, o.height_mm)
+            };
+            Display {
+                index,
+                name: o.name.clone(),
+                device_name: o.device_name.clone(),
+                x: o.x,
+                y: o.y,
+                width: o.width,
+                height: o.height,
+                primary: o.primary,
+                is_virtual: o.is_bredvid(),
+                width_mm,
+                height_mm,
+            }
         })
         .collect();
     let devices = p
@@ -305,6 +324,9 @@ mod tests {
             width: w,
             height: h,
             primary: x == 0,
+            // Bredvid's driver makes up a size near 96 DPI.
+            width_mm: if id == "BVD0001" { 680 } else { 597 },
+            height_mm: if id == "BVD0001" { 420 } else { 336 },
         };
         let outputs = [
             out(0, "GSM5B7F", 0, 2560, 1440),
@@ -320,6 +342,8 @@ mod tests {
             last_seen: 2,
         };
         let mut sessions = fixture("streaming").1.sessions;
+        sessions[0].client_width_mm = 227;
+        sessions[0].client_height_mm = 142;
         // Renumbered by Windows: found again by its monitor ID.
         sessions[0].display = Some("\\\\.\\DISPLAY11".into());
         sessions[0].display_id = Some(outputs[2].monitor_id.clone());
@@ -351,6 +375,15 @@ mod tests {
                 (4, 7680, false, false)
             ]
         );
+        // Monitors by their EDID; the device's display by what it said.
+        assert_eq!(
+            status
+                .displays
+                .iter()
+                .map(|d| (d.width_mm, d.height_mm))
+                .collect::<Vec<_>>(),
+            [(597, 336), (597, 336), (227, 142), (597, 336)]
+        );
         assert_eq!(
             status
                 .devices
@@ -362,6 +395,12 @@ mod tests {
         assert_eq!(
             status.sessions[0].display.as_deref(),
             Some("\\\\.\\DISPLAY3")
+        );
+        // A display of Bredvid's without its session: its EDID's size is made up.
+        let alone = build(parts(&outputs, vec![], true));
+        assert_eq!(
+            (alone.displays[2].width_mm, alone.displays[2].height_mm),
+            (0, 0)
         );
         // Not installed: no display of its own anywhere, and the tray says so.
         let none = build(parts(&outputs[..2], vec![], false));

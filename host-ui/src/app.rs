@@ -182,6 +182,7 @@ pub fn run() {
             disconnect,
             forget_device,
             set_settings,
+            move_display,
             open_display_settings,
             open_log,
             open_driver_help,
@@ -580,6 +581,25 @@ fn set_settings(
     autostart.map_err(|e| format!("start with Windows: {e}"))?;
     saved?;
     Ok(s)
+}
+
+/// Moves display `device_name` (`\\.\DISPLAY11`) to `x`,`y` on the Windows
+/// desktop, as dragging it in Windows display settings does; Windows keeps
+/// the arrangement for this set of displays.
+#[tauri::command(rename_all = "snake_case")]
+fn move_display(
+    shared: State<'_, Arc<Shared>>,
+    device_name: String,
+    x: i32,
+    y: i32,
+) -> Result<(), String> {
+    let moved = display::set_position(&device_name, x, y);
+    shared.log(&match &moved {
+        Ok(()) => format!("moved {device_name} to {x},{y}"),
+        Err(e) => format!("couldn't move {device_name} to {x},{y}: {e}"),
+    });
+    shared.changed();
+    moved
 }
 
 #[tauri::command(rename_all = "snake_case")]

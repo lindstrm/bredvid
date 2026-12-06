@@ -305,6 +305,8 @@ fn stream_until_close(port: u16, device_id: &str, frames: &AtomicU32) -> End {
         device_id: device_id.into(),
         auth: None,
         pair_code: None,
+        width_mm: 0,
+        height_mm: 0,
     };
     protocol::write_msg(
         &mut w,
