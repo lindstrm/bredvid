@@ -13,7 +13,7 @@ Bredvid display driver ──> bredvid-host (the GPU's H.264 encoder) ──TCP�
 - `android/`: Kotlin, no dependencies. Decodes the stream full-screen with low-latency MediaCodec.
 - `installer/`: the Windows installer (Inno Setup), see [Install on Windows](#install-on-windows).
 - `driver/`: Bredvid's display driver, an IddCx driver renamed from Rubylight's (MIT OR Apache-2.0), built by GitHub Actions and signed on the PC it's installed on; see [The display driver](#the-display-driver) and [`driver/README.md`](driver/README.md).
-- `web/`: the project's web page. Static files, no build step; preview it with `python3 -m http.server --directory web`. The two window screenshots in `web/img/` are `host-ui/frontend` opened as `index.html?fixture=streaming` at 1000×780 (2x scale), once dark and once light. The fixtures use a made-up PC (`STUDY-PC`, `192.168.1.10`), so no real name or address is published.
+- `web/`: the project's web page. Static files, no build step; preview it with `python3 -m http.server --directory web`. The two window screenshots in `web/img/` are `host-ui/frontend` opened as `index.html?fixture=streaming` at 1000×780 (2x scale), once dark and once light. The fixtures use a made-up PC (`STUDY-PC`, `192.168.1.10`), so no real name or address is published. `web/img/og.png` is the link preview: the page's brand, headline and desk drawing rendered at 1200×630 in the dark theme, so remake it the same way if the design changes.
 - Wire protocol: [`host/src/protocol.rs`](host/src/protocol.rs); pairing rules: [`host/src/pairing.rs`](host/src/pairing.rs).
 
 ## Install on Windows
