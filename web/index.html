@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bredvid · a screen beside your screen</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Bredvid makes an Android tablet or phone an extra monitor for your Windows PC, over USB or Wi-Fi.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/MonaSans-variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/FamiljenGrotesk-variable.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+  // ?theme=dark|light opens a theme directly; without it the page follows the system.
+  (() => {
+    const asked = new URLSearchParams(location.search).get('theme');
+    const light = matchMedia('(prefers-color-scheme: light)');
+    const set = () => { document.documentElement.dataset.theme = asked || (light.matches ? 'light' : 'dark'); };
+    set();
+    light.addEventListener('change', set);
+  })();
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="head">
+    <a class="brand" href="#top" aria-label="Bredvid">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="6.25" y="17.25" width="29.5" height="29.5" rx="1.75" fill="none" stroke="currentColor" stroke-width="4.5"/>
+        <rect x="42" y="15" width="18" height="15" rx="3" fill="var(--accent)"/>
+        <rect x="42" y="34" width="18" height="15" rx="3" fill="var(--accent)"/>
+      </svg>
+      bredvid
+    </a>
+    <nav>
+      <a class="txt" href="#how">How it connects</a>
+      <a class="txt" href="https://github.com/lindstrm/bredvid">GitHub</a>
+      <a class="btn sm" href="#get">Download</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <h1>A screen beside your screen.</h1>
+      <div>
+        <p class="lede"><b>Bredvid</b> makes an Android tablet or phone an extra monitor for your Windows PC, over USB or Wi-Fi.</p>
+        <div class="cta">
+          <a class="btn pri" href="https://github.com/lindstrm/bredvid/releases/latest">Download for Windows</a>
+          <a class="btn" href="https://github.com/lindstrm/bredvid/releases/latest">Android app</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- One window on its way from the monitor to the tablet. The window is drawn
+         twice, clipped to each screen, so it changes ink where it crosses. -->
+    <figure class="desk" style="margin-left:0;margin-right:0;margin-bottom:0">
+      <svg viewBox="-1 -1 986 362" role="img" aria-label="A monitor with a tablet and a phone beside it. A window sits half on the monitor and half on the tablet.">
+        <defs>
+          <clipPath id="c-mon"><rect width="640" height="360" rx="6"/></clipPath>
+          <clipPath id="c-tab"><rect x="664" width="320" height="200" rx="14"/></clipPath>
+        </defs>
+
+        <rect class="mon" width="640" height="360" rx="6"/>
+        <rect class="lit" x="664" width="320" height="200" rx="14"/>
+        <rect class="off" x="664" y="216" width="320" height="144" rx="14"/>
+        <text class="n" x="616" y="338">1</text>
+        <text class="n on" x="960" y="178">2</text>
+        <text class="lbl" x="684" y="338">Pixel 10 Pro · paired</text>
+
+        <g class="still">
+          <rect class="w-frame" x="48" y="112" width="330" height="200" rx="4"/>
+          <line class="w-bar" x1="48" y1="136" x2="378" y2="136"/>
+          <rect class="w-text" x="66" y="156" width="150" height="6" rx="3"/>
+          <rect class="w-text" x="66" y="174" width="250" height="6" rx="3"/>
+          <rect class="w-text" x="66" y="192" width="226" height="6" rx="3"/>
+          <rect class="w-text" x="66" y="210" width="262" height="6" rx="3"/>
+          <rect class="w-text" x="66" y="228" width="120" height="6" rx="3"/>
+        </g>
+        <g clip-path="url(#c-mon)"><g class="slide on-mon">
+          <rect class="w-frame" x="470" y="30" width="300" height="150" rx="4"/>
+          <line class="w-bar" x1="470" y1="54" x2="770" y2="54"/>
+          <rect class="w-text" x="488" y="74" width="120" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="92" width="246" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="110" width="212" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="128" width="262" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="146" width="96" height="6" rx="3"/>
+        </g></g>
+        <g clip-path="url(#c-tab)"><g transform="translate(24 0)"><g class="slide on-tab">
+          <rect class="w-frame" x="470" y="30" width="300" height="150" rx="4"/>
+          <line class="w-bar" x1="470" y1="54" x2="770" y2="54"/>
+          <rect class="w-text" x="488" y="74" width="120" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="92" width="246" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="110" width="212" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="128" width="262" height="6" rx="3"/>
+          <rect class="w-text" x="488" y="146" width="96" height="6" rx="3"/>
+        </g></g></g>
+      </svg>
+      <figcaption class="now">
+        <p><i class="dot"></i>Galaxy Tab S6 is your second display.</p>
+        <p class="facts">USB · 2560×1600 · 60 fps</p>
+      </figcaption>
+    </figure>
+
+    <section class="rows" id="how" aria-label="How it connects">
+      <div class="r">
+        <h2>USB</h2>
+        <div>
+          <p class="say">Plug the tablet in. Bredvid opens on it and your desktop is there, with no address to type and nothing to press.</p>
+          <p class="small">USB debugging has to be turned on once on the tablet.</p>
+        </div>
+      </div>
+      <div class="r">
+        <h2>Wi-Fi</h2>
+        <div>
+          <p class="say">Or open the app on the same network. It finds your PC and connects by itself.</p>
+          <p class="small">Pull the cable mid-stream and the picture carries on over Wi-Fi.</p>
+        </div>
+      </div>
+      <div class="r">
+        <h2>Pairing</h2>
+        <div>
+          <p class="say">Your PC only streams to devices it has paired with. A cable pairs by itself; over Wi-Fi you type a six-digit code, once.</p>
+          <p class="small">Pairing decides who may connect. It doesn't encrypt the video, so use Bredvid on networks you trust.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="pc">
+      <div>
+        <img class="dark" src="img/window-dark.png" width="1000" height="780" alt="Bredvid's window: three displays drawn to scale with the tablet's lit, the line 'Galaxy Tab S6 is your third display', the paired devices and the settings.">
+        <img class="light" src="img/window-light.png" width="1000" height="780" alt="Bredvid's window: three displays drawn to scale with the tablet's lit, the line 'Galaxy Tab S6 is your third display', the paired devices and the settings.">
+      </div>
+      <div>
+        <h2>One window, then the tray.</h2>
+        <p>On the PC, Bredvid shows your displays the way Windows arranges them, with the one your tablet is showing lit. One line says what is happening, and what to do when something isn't.</p>
+        <ul>
+          <li>Disconnect or forget a device from the PC</li>
+          <li>Picture quality from 5 to 50 Mbit/s</li>
+          <li>30, 60 or 120 fps, or whatever the device runs at</li>
+          <li>Starts with Windows, hidden in the tray, if you like</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="fine" aria-labelledby="h-fine">
+      <h2 id="h-fine">Fine print</h2>
+      <dl>
+        <div><dt>Picture</dt><dd>H.264 from your graphics card's own encoder. Frames are sent only when the screen changes: about 19 Mbit/s while things move and 0.2 when nothing does, measured from an RTX 4070 SUPER to a Galaxy Tab S6 at 2560×1600 and 60 fps.</dd></div>
+        <div><dt>PC</dt><dd>Windows 10 or later. One installer sets up the app, the virtual display driver and USB support. It isn't code-signed yet, so Windows SmartScreen asks first: choose More info, then Run anyway.</dd></div>
+        <div><dt>Tablet or phone</dt><dd>Android 11 or later. Tested on a Galaxy Tab S6 and a Pixel 10 Pro.</dd></div>
+        <div><dt>One at a time</dt><dd>One device shows the picture; the newest one to connect takes over.</dd></div>
+        <div><dt>Not yet</dt><dd>Touch and pen input, and a Linux host. Both are planned.</dd></div>
+      </dl>
+    </section>
+
+    <section class="get" id="get">
+      <h2>Get Bredvid.</h2>
+      <div>
+        <div class="cta">
+          <a class="btn pri" href="https://github.com/lindstrm/bredvid/releases/latest">Download for Windows</a>
+          <a class="btn" href="https://github.com/lindstrm/bredvid/releases/latest">Android app (APK)</a>
+        </div>
+        <p class="needs">Windows 10 or later · Android 11 or later</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>bredvid · display only for now, touch and pen to come</span>
+    <a class="link" href="https://github.com/lindstrm/bredvid">Source on GitHub</a>
+  </footer>
+
+</div>
+</body>
+</html>
