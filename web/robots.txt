@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bredvid.ninjakatt.com/sitemap.xml
