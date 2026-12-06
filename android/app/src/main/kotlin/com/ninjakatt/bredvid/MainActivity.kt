@@ -708,7 +708,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
                 Row.Fact(getString(R.string.hint_wifi), getString(R.string.hint_wifi_do)),
             )
         } else {
-            found.map { Row.Pc(it, it.id.isNotEmpty() && prefs.contains(secretKey(it.id))) }
+            // Over the cable the PC trusts the loopback peer and pairs without a code.
+            found.map {
+                Row.Pc(it, Screens.isLoopback(it.address) || (it.id.isNotEmpty() && prefs.contains(secretKey(it.id))))
+            }
         }
 
     private fun connectingFacts(): List<Row> {
