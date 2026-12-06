@@ -290,16 +290,6 @@ pub const fn preferred_id(stable: u64) -> u32 {
 /// Base of the container GUIDs, `{d8031c89-ba11-4ec5-8104-9b390fa0xxxx}`.
 const CONTAINER_BASE: u128 = 0xd803_1c89_ba11_4ec5_8104_9b39_0fa0_0000;
 
-/// A deterministic container GUID per monitor id (it groups a monitor's targets into one
-/// device), as `(Data1, Data2, Data3, Data4)`.
-#[must_use]
-pub const fn container_guid(id: u32) -> (u32, u16, u16, [u8; 8]) {
-    let (d1, d2, d3, mut d4) = crate::guid_fields(CONTAINER_BASE);
-    d4[6] = (id >> 8) as u8;
-    d4[7] = id as u8;
-    (d1.wrapping_add(id), d2, d3, d4)
-}
-
 /// The container GUID of the monitor a host keys with `session_id`: the base's
 /// `Data2`/`Data3`/first two `Data4` bytes, the high 32 bits of the key in `Data1` and the
 /// low 48 in the rest of `Data4`, so every key has its own GUID and a device keeps it across
@@ -631,24 +621,5 @@ mod tests {
         assert_eq!(d1, 0xd803_1c89 ^ 0x1234_5678);
         assert_eq!((d2, d3), (0xba11, 0x4ec5));
         assert_eq!(d4, [0x81, 0x04, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]);
-    }
-
-    #[test]
-    fn container_guids_are_unique_and_ours() {
-        let all: Vec<_> = (1u32..=16).map(container_guid).collect();
-        for (i, a) in all.iter().enumerate() {
-            for b in &all[i + 1..] {
-                assert_ne!(a, b);
-            }
-        }
-        assert_eq!(
-            container_guid(1),
-            (
-                0xd803_1c8a,
-                0xba11,
-                0x4ec5,
-                [0x81, 0x04, 0x9b, 0x39, 0x0f, 0xa0, 0x00, 0x01]
-            )
-        );
     }
 }
