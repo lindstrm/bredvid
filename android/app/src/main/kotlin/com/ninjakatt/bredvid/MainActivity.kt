@@ -124,8 +124,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         val entry = CodeEntry(locked = Screens.pairWhy(reason) == PairWhy.LOCKED)
     }
 
-    /** What this device tells the PC about itself in HELLO. */
-    private data class Self(val name: String, val width: Int, val height: Int, val fps: Int)
+    /** What this device tells the PC about itself in HELLO (the screen in pixels and millimetres). */
+    private data class Self(
+        val name: String,
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val widthMm: Int,
+        val heightMm: Int,
+    )
 
     private sealed class Row {
         data class Pc(val pc: FoundPc, val paired: Boolean) : Row()
@@ -416,6 +423,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
             .put("width", me.width)
             .put("height", me.height)
             .put("fps", me.fps)
+            .put("width_mm", me.widthMm)
+            .put("height_mm", me.heightMm)
         val code = pairCode
         pairCode = null
         picture = false
@@ -430,8 +439,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, StreamClient.Listener {
         } catch (_: UnsupportedOperationException) {
             null // a context without a display; an activity has one
         }
-        return Self(deviceName(), bounds.width(), bounds.height(), rate?.roundToInt() ?: 60)
+        // The PC draws the device to scale beside its monitors with these.
+        val dm = resources.displayMetrics
+        val (w, h) = bounds.width() to bounds.height()
+        return Self(deviceName(), w, h, rate?.roundToInt() ?: 60, mm(w, dm.xdpi), mm(h, dm.ydpi))
     }
+
+    private fun mm(px: Int, dpi: Float): Int = if (dpi > 0f) (px * 25.4f / dpi).roundToInt() else 0
 
     /** The name the user knows this device by ("Galaxy Tab S6"), else the model ("SM-T860"). */
     private fun deviceName(): String =

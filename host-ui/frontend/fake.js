@@ -160,6 +160,14 @@ window.__BREDVID_FAKE__ = (() => {
         changed();
         return clone(clean);
       }
+      case "move_display": {
+        // Windows would refuse an overlap; the window never asks for one.
+        const d = state.displays.find((x) => x.device_name === args.device_name);
+        if (!d) throw `${args.device_name} isn't on the desktop any more`;
+        Object.assign(d, { x: args.x, y: args.y });
+        changed();
+        return null;
+      }
       case "open_display_settings":
       case "open_log":
       case "open_driver_help":

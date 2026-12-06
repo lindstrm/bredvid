@@ -64,7 +64,7 @@ p { margin: 0; }
 .addr { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; user-select: text; }
 .addr b { color: var(--ink); font-weight: 550; }
 
-/* ---- the desk: every display to scale, read-only ---- */
+/* ---- the desk: monitors as Windows has them, devices to scale; a device's display can be dragged ---- */
 .desk { position: relative; flex: 1 1 auto; min-height: 172px; border-bottom: 1px solid var(--line); overflow: hidden; }
 .d {
   position: absolute; border: 1px solid var(--faint); border-radius: 3px;
@@ -79,13 +79,18 @@ p { margin: 0; }
 .d.split .dn2 { display: inline; }
 .d.small { padding: 5px 7px; }
 .d.small .n { font-size: 22px; }
-.d.tiny .lbl { display: none; }
+.d.tiny .lbl > span + span { display: none; }
+.d.bare { padding: 2px 6px; }
+.d.bare .n { font-size: 14px; }
+.d.bare .lbl { display: none; }
 .d.v { border-radius: 10px; }
 .d.v.lit { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .d.v.lit .nm { color: var(--on-accent); font-weight: 650; }
 .d.v.off { border-style: dashed; }
 .d.v.gone { border: 1px dashed var(--warn); color: var(--warn); }
 .d.v.gone .nm { color: var(--warn); }
+.d[data-i] { cursor: grab; touch-action: none; }
+.d.drag { cursor: grabbing; z-index: 2; }
 .where { position: absolute; right: 0; bottom: 14px; width: 216px; font-size: 12.5px; color: var(--faint); display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .where span { color: var(--muted); }
 .where .link { font-size: 12.5px; color: var(--muted); text-align: left; }

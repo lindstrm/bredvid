@@ -166,23 +166,112 @@
     return s.sessions.length === 1 ? shownOn(s, s.sessions[0]) : null;
   }
 
-  // "right of display 2", "below displays 1 and 2", from desktop coordinates.
+  // ------------------------------------------------------------ desk geometry
+  //
+  // The desk draws monitors at their desktop coordinates (pixels), like
+  // Windows display settings, and a display of Bredvid's at its device's real
+  // size (millimetres, measured against the main monitor) beside the display
+  // it touches, so a tablet looks like a tablet next to a 27" monitor. Those
+  // are "desk units"; layoutDesk() scales them into the window.
+
+  const TOL = 8; // desktop pixels: closer than this counts as touching
+  const px = (d) => ({ x: d.x, y: d.y, w: d.width, h: d.height });
+  const across = (side) => side === "right" || side === "left";
+  const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+  // Which side of b rect a touches, and the length of edge they share; null if they don't.
+  function touch(a, b) {
+    const v = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    const h = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    if (v > 0 && Math.abs(a.x - (b.x + b.w)) <= TOL) return { side: "right", len: v };
+    if (v > 0 && Math.abs(a.x + a.w - b.x) <= TOL) return { side: "left", len: v };
+    if (h > 0 && Math.abs(a.y - (b.y + b.h)) <= TOL) return { side: "below", len: h };
+    if (h > 0 && Math.abs(a.y + a.h - b.y) <= TOL) return { side: "above", len: h };
+    return null;
+  }
+
+  // The side of b rect a is on, by the direction between their centres.
+  function direction(a, b) {
+    const dx = a.x + a.w / 2 - (b.x + b.w / 2);
+    const dy = a.y + a.h / 2 - (b.y + b.h / 2);
+    if (Math.abs(dx) >= Math.abs(dy)) return dx > 0 ? "right" : "left";
+    return dy > 0 ? "below" : "above";
+  }
+
+  // How far along b's edge a sits, from 0 (level with b's top or left end)
+  // to 1 (level with the other end); 0.5 is centred. One that reaches past
+  // an end counts as level with that end.
+  function along(a, b, side) {
+    const [a0, al, b0, bl] = across(side) ? [a.y, a.h, b.y, b.h] : [a.x, a.w, b.x, b.w];
+    if (al === bl) return a0 === b0 ? 0.5 : a0 < b0 ? 0 : 1;
+    const f = (a0 - b0) / (bl - al);
+    if (f >= 0 && f <= 1) return f;
+    return a0 < b0 ? 0 : 1;
+  }
+
+  // A w×h rect on `side` of rect b, `f` along its edge.
+  function beside(b, side, f, w, h) {
+    if (across(side)) return { x: side === "right" ? b.x + b.w : b.x - w, y: b.y + f * (b.h - h), w, h };
+    return { x: b.x + f * (b.w - w), y: side === "below" ? b.y + b.h : b.y - h, w, h };
+  }
+
+  // Desk units per millimetre: the main monitor's pixels per millimetre (or
+  // another monitor's); 0 if no monitor says its size.
+  function density(all) {
+    const m = [...all].sort((a, b) => b.primary - a.primary).find((d) => !d.is_virtual && d.width_mm > 0);
+    return m ? m.width / m.width_mm : 0;
+  }
+
+  // Each display's rect on the desk, in s.displays order: { d, x, y, w, h }.
+  function deskRects(s) {
+    const k = density(s.displays);
+    const placed = new Map();
+    const todo = [];
+    for (const d of s.displays) {
+      if (d.is_virtual && k && d.width_mm > 0 && d.height_mm > 0) todo.push(d);
+      else placed.set(d, px(d));
+    }
+    while (todo.length) {
+      // Next: the one sharing the longest edge with a display already placed.
+      let next = null;
+      for (const d of todo) {
+        for (const o of placed.keys()) {
+          const t = touch(px(d), px(o));
+          if (t && (!next || t.len > next.len)) next = { d, o, side: t.side, len: t.len };
+        }
+      }
+      if (!next) {
+        // Touching none: beside the nearest one, on the side it's on.
+        const d = todo[0];
+        const c = (r) => [r.x + r.w / 2, r.y + r.h / 2];
+        const [tx, ty] = c(px(d));
+        const o = [...placed.keys()].reduce((a, b) => (Math.hypot(c(px(a))[0] - tx, c(px(a))[1] - ty) <= Math.hypot(c(px(b))[0] - tx, c(px(b))[1] - ty) ? a : b));
+        next = { d, o, side: direction(px(d), px(o)) };
+      }
+      const { d, o, side } = next;
+      placed.set(d, beside(placed.get(o), side, along(px(d), px(o), side), d.width_mm * k, d.height_mm * k));
+      todo.splice(todo.indexOf(d), 1);
+    }
+    return s.displays.map((d) => ({ d, ...placed.get(d) }));
+  }
+
+  // "right of display 2", "below displays 1 and 2", from desktop coordinates:
+  // the side sharing the most edge with other displays.
   function where(t, all) {
     const others = all.filter((d) => d !== t);
     if (!others.length) return "the only display";
-    const TOL = 8;
     const sides = { right: [], left: [], below: [], above: [] };
+    const len = { right: 0, left: 0, below: 0, above: 0 };
     for (const o of others) {
-      const v = Math.min(t.y + t.height, o.y + o.height) - Math.max(t.y, o.y);
-      const h = Math.min(t.x + t.width, o.x + o.width) - Math.max(t.x, o.x);
-      if (v > 0 && Math.abs(t.x - (o.x + o.width)) <= TOL) sides.right.push(o);
-      else if (v > 0 && Math.abs(t.x + t.width - o.x) <= TOL) sides.left.push(o);
-      else if (h > 0 && Math.abs(t.y - (o.y + o.height)) <= TOL) sides.below.push(o);
-      else if (h > 0 && Math.abs(t.y + t.height - o.y) <= TOL) sides.above.push(o);
+      const tt = touch(px(t), px(o));
+      if (tt) {
+        sides[tt.side].push(o);
+        len[tt.side] += tt.len;
+      }
     }
     let side = null;
     for (const k of ["right", "left", "below", "above"]) {
-      if (sides[k].length && (!side || sides[k].length > sides[side].length)) side = k;
+      if (sides[k].length && (!side || len[k] > len[side])) side = k;
     }
     let list;
     if (side) list = sides[side];
@@ -191,13 +280,44 @@
       const c = (d) => [d.x + d.width / 2, d.y + d.height / 2];
       const [tx, ty] = c(t);
       const o = others.reduce((a, b) => (Math.hypot(c(a)[0] - tx, c(a)[1] - ty) <= Math.hypot(c(b)[0] - tx, c(b)[1] - ty) ? a : b));
-      const [dx, dy] = [tx - c(o)[0], ty - c(o)[1]];
-      side = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "below" : "above";
+      side = direction(px(t), px(o));
       list = [o];
     }
     const n = list.map((d) => d.index).sort((a, b) => a - b);
     const what = n.length === 1 ? `display ${n[0]}` : `displays ${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
     return `${{ right: "right of", left: "left of", below: "below", above: "above" }[side]} ${what}`;
+  }
+
+  const SNAP = 12; // screen pixels: this close to level or centred snaps to it
+
+  // Where display r.d goes when dropped at r (desk units): the nearest place
+  // touching another display, level with its top or left end, centred or
+  // level with the other end when close to one of those. Returns the
+  // desktop corner { x, y }, or null if every place overlaps a display.
+  function snap(r, rects, sc) {
+    const d = r.d;
+    let best = null;
+    for (const o of rects) {
+      if (o.d === d) continue;
+      for (const side of ["right", "left", "below", "above"]) {
+        const room = across(side) ? o.h - r.h : o.w - r.w;
+        let f = room === 0 ? 0.5 : Math.min(1, Math.max(0, ((across(side) ? r.y - o.y : r.x - o.x)) / room));
+        for (const stop of [0, 0.5, 1]) {
+          if (Math.abs((f - stop) * room) * sc <= SNAP) {
+            f = stop;
+            break;
+          }
+        }
+        const c = beside(o, side, f, r.w, r.h);
+        const at = beside(px(o.d), side, f, d.width, d.height);
+        at.x = Math.round(at.x);
+        at.y = Math.round(at.y);
+        if (rects.some((q) => q.d !== d && overlaps(at, px(q.d)))) continue;
+        const dist = Math.hypot(c.x - r.x, c.y - r.y);
+        if (!best || dist < best.dist) best = { dist, x: at.x, y: at.y };
+      }
+    }
+    return best && { x: best.x, y: best.y };
   }
 
   // "NVIDIA H.264 Encoder MFT on RTX 4070 SUPER": the adapter loses the vendor
@@ -237,8 +357,9 @@
   }
 
   function renderDesk(s, state) {
+    if (drag) return; // after the drop
     const t = target(s);
-    const rects = s.displays.map((d) => ({ d, x: d.x, y: d.y, w: d.width, h: d.height }));
+    const rects = deskRects(s);
     const boxes = [];
     for (const r of rects) {
       const d = r.d;
@@ -247,11 +368,13 @@
       let line1;
       let line2;
       let aria;
+      let attrs = "";
       if (x) {
         cls += " v lit";
         line1 = `<span class="nm">${esc(x.device)}</span>`;
         line2 = size(d.width, d.height);
         aria = `Display ${d.index}: ${x.device}, ${size(d.width, d.height)}`;
+        attrs = ` data-i="${boxes.length}" title="Drag to move ${esc(x.device)}"`;
       } else if (d.is_virtual) {
         // A display of Bredvid's whose device just left (it goes in a moment).
         cls += " v off";
@@ -268,7 +391,7 @@
         line2 = `${named ? `<span class="dn2">${dn} · </span>` : ""}${size(d.width, d.height)}${d.primary ? " · main" : ""}`;
         aria = `Display ${d.index}: ${nm}, ${size(d.width, d.height)}${d.primary ? ", main display" : ""}`;
       }
-      boxes.push({ r, html: `<div class="${cls}" role="img" aria-label="${esc(aria)}"><span class="n" aria-hidden="true">${d.index}</span><span class="lbl" aria-hidden="true"><span>${line1}</span><span>${line2}</span></span></div>` });
+      boxes.push({ r, html: `<div class="${cls}" role="img" aria-label="${esc(aria)}"${attrs}><span class="n" aria-hidden="true">${d.index}</span><span class="lbl" aria-hidden="true"><span>${line1}</span><span>${line2}</span></span></div>` });
     }
     // No display driver: a dashed amber place where a device's display would go.
     if (!s.driver.found && !t && rects.length) {
@@ -290,16 +413,18 @@
       if (lines.length) hint = `<p class="where">${lines.join("")}${change}</p>`;
     }
     const empty = !boxes.length ? '<p class="empty" style="position:absolute;left:0;top:50%;transform:translateY(-50%)">Windows reported no displays.</p>' : "";
-    desk = { boxes, up: false, state };
+    desk = { boxes, rects, state, map: null };
     const el = $("desk");
     setHTML(el, boxes.map((b) => b.html).join("") + hint + empty);
     layoutDesk();
   }
 
-  // Scales the real desktop coordinates into the desk, flush left and centred
-  // vertically, leaving the hint's column free.
+  const GAP = 3; // half the visual gap between displays that touch
+
+  // Scales the desk units into the desk, flush left and centred vertically,
+  // leaving the hint's column free.
   function layoutDesk() {
-    if (!desk) return;
+    if (!desk || drag) return;
     const el = $("desk");
     const nodes = el.querySelectorAll(".d");
     if (!nodes.length) return;
@@ -314,9 +439,11 @@
     const ys = rs.map(ext);
     const minY = Math.min(...ys.map((v) => v[0]));
     const maxY = Math.max(...ys.map((v) => v[1]));
-    const sc = Math.max(0.005, Math.min((W - hint - 12) / (maxX - minX), (H - 2 * PAD) / (maxY - minY), 0.09));
+    // At most 0.11: a 2560-pixel monitor ~280 px wide, which leaves a tablet
+    // drawn to scale beside it room for its name.
+    const sc = Math.max(0.005, Math.min((W - hint - 12) / (maxX - minX), (H - 2 * PAD) / (maxY - minY), 0.11));
     const top = Math.round((H - (maxY - minY) * sc) / 2);
-    const GAP = 3; // half the visual gap between displays that touch
+    desk.map = { sc, minX, minY, top };
     rs.forEach((r, i) => {
       const n = nodes[i];
       if (!n) return;
@@ -330,11 +457,55 @@
       });
       n.classList.toggle("small", h < 92 || w < 130);
       n.classList.toggle("tiny", h < 58 || w < 96);
+      n.classList.toggle("bare", h < 40 || w < 60);
       n.classList.remove("split");
       const first = n.querySelector(".lbl > span");
       if (first && n.querySelector(".dn1") && first.scrollWidth > first.clientWidth + 1) n.classList.add("split");
     });
   }
+
+  // Dragging a device's display moves it in Windows (see snap()); Windows
+  // keeps the arrangement for that set of displays.
+  let drag = null; // { n, i, x0, y0, left, top, moved }
+
+  document.addEventListener("pointerdown", (e) => {
+    const n = e.target.closest("#desk .d[data-i]");
+    if (!n || !api || !desk?.map || e.button !== 0 || busy.has("move_display")) return;
+    drag = { n, i: Number(n.dataset.i), x0: e.clientX, y0: e.clientY, left: n.offsetLeft, top: n.offsetTop, moved: false };
+    n.setPointerCapture(e.pointerId);
+    n.classList.add("drag");
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x0;
+    const dy = e.clientY - drag.y0;
+    if (Math.hypot(dx, dy) > 4) drag.moved = true;
+    drag.n.style.left = `${drag.left + dx}px`;
+    drag.n.style.top = `${drag.top + dy}px`;
+  });
+  async function drop() {
+    if (!drag) return;
+    const { n, i, moved } = drag;
+    drag = null;
+    n.classList.remove("drag");
+    const r = desk.boxes[i]?.r;
+    const m = desk.map;
+    const spot = moved && r ? snap({ ...r, x: (n.offsetLeft - GAP) / m.sc + m.minX, y: (n.offsetTop - m.top - GAP) / m.sc + m.minY }, desk.rects, m.sc) : null;
+    if (!spot || (spot.x === r.d.x && spot.y === r.d.y)) {
+      render(); // back where it was
+      return;
+    }
+    // Drawn at its new place straight away; the next status has Windows' own.
+    Object.assign(r.d, spot);
+    await run("move_display", { device_name: r.d.device_name, x: spot.x, y: spot.y }, "desk");
+    refresh();
+  }
+  document.addEventListener("pointerup", drop);
+  // A cancelled gesture puts the display back instead of moving it.
+  document.addEventListener("pointercancel", () => {
+    if (drag) drag.moved = false;
+    drop();
+  });
 
   // Two or more devices: a line each, with its own Disconnect.
   function manyHTML(s, h1, err) {
