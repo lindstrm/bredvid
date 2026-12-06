@@ -4,15 +4,17 @@ plugins {
     id("com.android.application")
 }
 
-// Release signing lives outside the repo: a keystore.properties with storeFile,
-// keyAlias and storePassword (keyPassword defaults to it), at $BREDVID_SIGNING or
+// Release signing lives outside the repo: a keystore.properties with storeFile
+// (relative to the properties file, or absolute), keyAlias and storePassword
+// (keyPassword defaults to it), at $BREDVID_SIGNING or
 // ~/.config/bredvid-signing/keystore.properties. Without it (or with an empty
 // password) release builds come out unsigned; debug builds don't use it.
-val signing = Properties().apply {
-    val path = System.getenv("BREDVID_SIGNING")
+val signingFile = file(
+    System.getenv("BREDVID_SIGNING")
         ?: "${System.getProperty("user.home")}/.config/bredvid-signing/keystore.properties"
-    val f = file(path)
-    if (f.isFile) f.inputStream().use { load(it) }
+)
+val signing = Properties().apply {
+    if (signingFile.isFile) signingFile.inputStream().use { load(it) }
 }
 val storePass: String = signing.getProperty("storePassword").orEmpty()
 
@@ -31,7 +33,7 @@ android {
     signingConfigs {
         if (storePass.isNotEmpty()) {
             create("release") {
-                storeFile = file(signing.getProperty("storeFile"))
+                storeFile = signingFile.parentFile.resolve(signing.getProperty("storeFile"))
                 storePassword = storePass
                 keyAlias = signing.getProperty("keyAlias")
                 keyPassword = signing.getProperty("keyPassword") ?: storePass

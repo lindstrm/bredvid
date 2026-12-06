@@ -46,8 +46,6 @@ pub const SETTINGS_FILE: &str = "vdd_settings.xml";
 pub const HELPER_FLAG: &str = "--vdd-add-mode";
 /// The other helper launch: `--vdd-set-count 2` (one more virtual display).
 pub const COUNT_FLAG: &str = "--vdd-set-count";
-/// More virtual displays than this are never asked for.
-pub const MAX_COUNT: u32 = 16;
 /// The whole attempt, so STREAM_START still reaches the app within its 10 s.
 pub const BUDGET: Duration = Duration::from_secs(7);
 /// A mode switch isn't started with less than this left of [`BUDGET`]:
@@ -786,8 +784,8 @@ pub trait CountBackend: Clocked {
 /// How [`grow_steps`] went.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Grown {
-    /// There are `want` displays now; these IDs are new.
-    Added(Vec<String>),
+    /// There are `want` displays now.
+    Added,
     /// Refuse this connection with this text (the UAC prompt is up).
     Refuse(String),
     /// It didn't work (why, for the log); nothing to wait for.
@@ -807,9 +805,8 @@ pub fn grow_steps(
     log: &dyn Fn(String),
 ) -> Grown {
     let start = b.now();
-    let before = b.screens().unwrap_or_default();
-    if before.len() >= want {
-        return Grown::Added(Vec::new());
+    if b.screens().unwrap_or_default().len() >= want {
+        return Grown::Added;
     }
     // Waiting for another device's change used up the time: a reload now
     // couldn't finish, and failing it would hold off the next try for no reason.
@@ -821,7 +818,7 @@ pub fn grow_steps(
             "adding a virtual display didn't work a moment ago (restart the PC, or add one in Virtual Driver Control)".into(),
         );
     }
-    let count = (want as u32).min(MAX_COUNT);
+    let count = want as u32;
     let path = b.settings_path();
     log(format!(
         "  every virtual display is in use; asking the driver for {count} in {}",
@@ -867,12 +864,11 @@ pub fn grow_steps(
         if let Some(now) = b.screens()
             && now.len() >= want
         {
-            let new: Vec<String> = now.into_iter().filter(|s| !before.contains(s)).collect();
             log(format!(
                 "  the driver has {want} displays now ({:.1} s)",
                 secs(b.now() - start)
             ));
-            return Grown::Added(new);
+            return Grown::Added;
         }
         if !nap(b, until) {
             break;
@@ -1074,12 +1070,14 @@ pub fn helper_exit_code() -> Option<i32> {
     })
 }
 
-/// `--vdd-set-count N`: a whole number from 1 to [`MAX_COUNT`].
+/// `--vdd-set-count N`: a whole number from 1 to
+/// [`crate::assign::MAX_SESSIONS`], the most displays Bredvid ever asks for.
 pub fn parse_count(s: &str) -> Result<u32, String> {
+    let max = crate::assign::MAX_SESSIONS as u32;
     match s.trim().parse::<u32>() {
-        Ok(n) if (1..=MAX_COUNT).contains(&n) => Ok(n),
+        Ok(n) if (1..=max).contains(&n) => Ok(n),
         _ => Err(format!(
-            "expected a number of displays from 1 to {MAX_COUNT}, not {s:?}"
+            "expected a number of displays from 1 to {max}, not {s:?}"
         )),
     }
 }
@@ -1205,14 +1203,7 @@ mod win {
 
     impl CountBackend for Windows {
         fn screens(&mut self) -> Option<Vec<String>> {
-            Some(
-                crate::display::outputs()
-                    .ok()?
-                    .iter()
-                    .filter(|o| o.is_virtual())
-                    .map(|o| o.id().to_string())
-                    .collect(),
-            )
+            crate::display::vdd_ids().ok()
         }
 
         fn settings_path(&mut self) -> PathBuf {
@@ -1234,10 +1225,9 @@ mod win {
 
     impl Backend for Windows {
         fn vdd(&mut self) -> Option<Vdd> {
-            crate::display::outputs()
-                .ok()?
-                .into_iter()
-                .find(|o| o.is_virtual() && o.id() == self.display)
+            crate::display::find_vdd(&self.display)
+                .ok()
+                .flatten()
                 .map(|o| Vdd {
                     device_name: o.device_name,
                     width: o.width,
@@ -1800,8 +1790,8 @@ mod tests {
             Some(Helper::SetCount("2".into()))
         );
         assert_eq!(parse_count("2"), Ok(2));
-        assert_eq!(parse_count(" 16 "), Ok(16));
-        for bad in ["", "0", "17", "-1", "two"] {
+        assert_eq!(parse_count(" 4 "), Ok(4));
+        for bad in ["", "0", "5", "-1", "two"] {
             assert!(parse_count(bad).is_err(), "{bad:?} parsed");
         }
         assert_eq!(helper_arg(args(&["bredvid.exe", "--minimized"])), None);
@@ -2426,10 +2416,10 @@ mod tests {
     }
 
     #[test]
-    fn grows_by_one_display_and_names_the_new_one() {
+    fn grows_by_one_display() {
         let mut fake = Counting::new(1);
         let (grown, lines) = grow_fake(&mut fake, 2, &Mutex::new(Memory::new()));
-        assert_eq!(grown, Grown::Added(vec![screen(2)]), "{lines:?}");
+        assert_eq!(grown, Grown::Added, "{lines:?}");
         assert_eq!(fake.calls, ["count 2", "reload"]);
         assert!(lines.iter().any(|l| l.contains("blanks")), "{lines:?}");
         assert!(
@@ -2439,7 +2429,7 @@ mod tests {
 
         // Enough already: nothing happens.
         let (grown, _) = grow_fake(&mut fake, 2, &Mutex::new(Memory::new()));
-        assert_eq!(grown, Grown::Added(vec![]));
+        assert_eq!(grown, Grown::Added);
         assert_eq!(fake.calls.len(), 2);
     }
 
@@ -2476,10 +2466,7 @@ mod tests {
         assert!(matches!(&grown, Grown::Failed(why) if why.contains("no time")));
         assert!(fake.calls.is_empty());
         // Not remembered as a failed reload: the next device tries.
-        assert_eq!(
-            grow_fake(&mut fake, 2, &memory).0,
-            Grown::Added(vec![screen(2)])
-        );
+        assert_eq!(grow_fake(&mut fake, 2, &memory).0, Grown::Added);
     }
 
     #[test]
@@ -2498,7 +2485,7 @@ mod tests {
             Grown::Refuse(count_admin_message())
         );
         assert_eq!(fake.calls.len(), 3);
-        // Declined: fail (the caller falls back), without asking again.
+        // Declined: fail (the caller refuses the device), without asking again.
         lock(&memory).count_prompt_done(true, fake.now());
         let (grown, _) = grow_fake(&mut fake, 2, &memory);
         assert!(matches!(&grown, Grown::Failed(why) if why.contains("declined")));

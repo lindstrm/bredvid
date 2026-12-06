@@ -44,6 +44,22 @@ impl Output {
     }
 }
 
+/// The VDD displays' [`Output::id`]s.
+pub fn vdd_ids() -> Result<Vec<String>, String> {
+    Ok(outputs()?
+        .iter()
+        .filter(|o| o.is_virtual())
+        .map(|o| o.id().to_string())
+        .collect())
+}
+
+/// The VDD display whose [`Output::id`] is `id`, if Windows lists it.
+pub fn find_vdd(id: &str) -> Result<Option<Output>, String> {
+    Ok(outputs()?
+        .into_iter()
+        .find(|o| o.is_virtual() && o.id() == id))
+}
+
 /// The monitor ID of the display named `device_name` (a NUL-terminated
 /// `\\.\DISPLAYn`), or "" if Windows doesn't say.
 #[cfg(windows)]

@@ -11,8 +11,8 @@
 //! to USB) replaces its own session: the old one is shut down and joined, so
 //! its capture is released, before the new one starts. Another device gets
 //! a session of its own, which picks a free virtual display (or has the
-//! driver add one, or takes over the longest-running session's display when
-//! that fails). A fifth device is refused. With `--output` (one fixed
+//! driver add one, and is refused when that fails). A fifth device is
+//! refused. With `--output` (one fixed
 //! display) the newest connection takes over, as it always did. A
 //! connection that is refused or never says hello never touches a stream.
 //!
@@ -21,7 +21,7 @@
 //! [`Control`] handle (disconnect one device or all, forget, stream
 //! settings, the USB watcher switch).
 
-use crate::assign::{self, Held, Plan, Sticky};
+use crate::assign::{self, Plan, Sticky};
 use crate::discovery;
 use crate::display;
 use crate::ffmpeg::{Encoder, Ffmpeg, Settings, Source};
@@ -37,7 +37,7 @@ use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::process::ChildStdout;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -142,7 +142,7 @@ pub enum EndReason {
     /// [`Control::forget`] on the streaming device: the PC sent CLOSE.
     Forgotten,
     /// Another accepted connection took over: the same device connecting
-    /// again, or (with no virtual display to spare) another device.
+    /// again, or (with `--output`) any device.
     TakenOver,
     /// The pipeline or the setup failed; see [`SessionEnd::error`].
     Failed,
@@ -283,7 +283,7 @@ struct ControlInner {
     /// Sessions that haven't ended, oldest first.
     sessions: Mutex<Vec<Arc<Live>>>,
     /// Which virtual display each device had last.
-    sticky: Arc<Sticky>,
+    sticky: Sticky,
 }
 
 /// Why the PC is ending a session.
@@ -299,8 +299,6 @@ struct Live {
     /// Unique for this server run.
     id: u64,
     device_id: String,
-    /// The device's name, for the log.
-    device: String,
     /// A clone of the session's socket, for shutting it down.
     stream: TcpStream,
     stop: Mutex<Option<Stop>>,
@@ -309,7 +307,6 @@ struct Live {
     /// The virtual display it holds (`display::Output::id`), once it has one;
     /// None for the test pattern and `--output`.
     display: Mutex<Option<String>>,
-    accepted: Instant,
 }
 
 impl Live {
@@ -348,7 +345,7 @@ impl Control {
             }),
             usb: Arc::new(AtomicBool::new(true)),
             sessions: Mutex::new(Vec::new()),
-            sticky: Arc::new(sticky),
+            sticky,
         }))
     }
 
@@ -444,37 +441,13 @@ impl Control {
     }
 
     /// The displays other running sessions hold.
-    fn held(&self, me: &Live) -> Vec<Held> {
+    fn held(&self, me: &Live) -> Vec<String> {
         let lives = lock(&self.0.sessions).clone();
         lives
             .iter()
             .filter(|l| l.id != me.id && !l.ended.load(Ordering::Acquire))
-            .filter_map(|l| {
-                Some(Held {
-                    session: l.id,
-                    device: l.device.clone(),
-                    display: lock(&l.display).clone()?,
-                    started: l.accepted,
-                })
-            })
+            .filter_map(|l| lock(&l.display).clone())
             .collect()
-    }
-
-    /// Ends session `id` the way a takeover does (no CLOSE: its device
-    /// reconnects by itself) and waits until it has let go of its display.
-    fn take_over(&self, id: u64, until: Instant) -> bool {
-        let Some(live) = lock(&self.0.sessions).iter().find(|l| l.id == id).cloned() else {
-            return true;
-        };
-        live.request_stop(Stop::TakenOver);
-        let _ = live.stream.shutdown(Shutdown::Both);
-        while !live.ended.load(Ordering::Acquire) {
-            if Instant::now() >= until {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        true
     }
 }
 
@@ -763,7 +736,7 @@ fn admit(running: &[&str], device_id: &str, single: bool) -> Admit {
 fn coordinate(ctx: &Arc<Ctx>, queue: Receiver<Accepted>) {
     let mut running: Vec<(Arc<Live>, thread::JoinHandle<()>)> = Vec::new();
     let single = ctx.config.output.is_some();
-    let ids = AtomicU64::new(1);
+    let mut next_id = 1u64;
     for conn in queue {
         let ctl = match conn.stream.try_clone() {
             Ok(c) => c,
@@ -809,16 +782,15 @@ fn coordinate(ctx: &Arc<Ctx>, queue: Receiver<Accepted>) {
             Admit::New => ctx.log(format!("{peer}: connected")),
         }
         let live = Arc::new(Live {
-            id: ids.fetch_add(1, Ordering::Relaxed),
+            id: next_id,
             device_id: conn.hello.device_id.clone(),
-            device: name,
             stream: ctl,
             stop: Mutex::new(None),
             ended: AtomicBool::new(false),
             info: Mutex::new(None),
             display: Mutex::new(None),
-            accepted: Instant::now(),
         });
+        next_id += 1;
         ctx.control.add(live.clone());
         let (ctx, session_live) = (ctx.clone(), live.clone());
         let session = thread::spawn(move || session_thread(conn, &ctx, &session_live));
@@ -1186,16 +1158,12 @@ fn pick_source(
         }
         // Read again: the size changed, and after a driver reload the
         // display may have another name (or still be on its way back).
-        let outputs = display::outputs()?;
         let gone = || {
             "the virtual display went away while Bredvid was changing its resolution; connect again in a moment".to_string()
         };
         out = match config.output {
-            Some(_) => choose_output(ctx, &outputs)?.clone(),
-            None => outputs
-                .into_iter()
-                .find(|o| o.is_virtual() && o.id() == req.display)
-                .ok_or_else(gone)?,
+            Some(_) => choose_output(ctx, &display::outputs()?)?.clone(),
+            None => display::find_vdd(&req.display)?.ok_or_else(gone)?,
         };
     }
     if (out.width, out.height) != (hello.width, hello.height) {
@@ -1250,9 +1218,8 @@ fn choose_output<'a>(
 }
 
 /// Gives the session a virtual display of its own ([`assign::plan`]): its
-/// device's last one if free, another free one, one the driver adds, or (if
-/// adding fails) the longest-running session's, which then ends without
-/// CLOSE so its device reconnects by itself.
+/// device's last one if free, another free one, or one the driver adds.
+/// Otherwise the connection is refused.
 fn assign_display(
     ctx: &Ctx,
     hello: &Hello,
@@ -1269,7 +1236,7 @@ fn assign_display(
     let held = ctx.control.held(live);
     let plan = assign::plan(&mut screens, &held, sticky.get(&hello.device_id).as_deref());
     if live.stop_reason().is_some() {
-        // Stopped while a display was being added: use nothing, take nothing over.
+        // Stopped while a display was being added: use nothing.
         return Err("stopped".into());
     }
     let id = match plan {
@@ -1280,28 +1247,10 @@ fn assign_display(
             sticky.set(&hello.device_id, &id);
             id
         }
-        Plan::TakeOver {
-            session,
-            device,
-            display,
-            why,
-        } => {
-            ctx.log(format!(
-                "  no virtual display is free ({why}); taking over {device}'s, which has streamed longest"
-            ));
-            *lock(&live.display) = Some(display.clone());
-            drop(picking);
-            if !ctx.control.take_over(session, deadline) {
-                ctx.log(format!("  {device} hasn't stopped yet"));
-            }
-            display
-        }
         Plan::Refuse(msg) => return Err(msg),
         Plan::NoDriver => return Err(no_vdd(&ctx.config).to_string()),
     };
-    display::outputs()?
-        .into_iter()
-        .find(|o| o.is_virtual() && o.id() == id)
+    display::find_vdd(&id)?
         .ok_or_else(|| "the virtual display went away; connect again in a moment".to_string())
 }
 
@@ -1314,11 +1263,7 @@ struct VddScreens<'a> {
 
 impl assign::Screens for VddScreens<'_> {
     fn list(&mut self) -> Result<Vec<String>, String> {
-        Ok(display::outputs()?
-            .iter()
-            .filter(|o| o.is_virtual())
-            .map(|o| o.id().to_string())
-            .collect())
+        display::vdd_ids()
     }
 
     fn grow(&mut self, want: usize) -> vdd::Grown {
