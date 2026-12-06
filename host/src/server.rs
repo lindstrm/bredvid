@@ -589,16 +589,21 @@ fn handshake(stream: TcpStream, peer: SocketAddr, ctx: &Ctx) -> BoxResult<Option
         stream: &stream,
         until: Instant::now() + HELLO_TIMEOUT,
     };
-    let (kind, payload) = protocol::read_msg_limit(&mut r, MAX_HELLO).map_err(|e| {
-        if matches!(
-            e.kind(),
-            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-        ) {
-            format!("no hello within {} s, closed", HELLO_TIMEOUT.as_secs()).into()
-        } else {
-            Box::<dyn std::error::Error>::from(e)
+    let (kind, payload) = match protocol::read_msg_limit(&mut r, MAX_HELLO) {
+        Ok(msg) => msg,
+        // Gone before saying hello: the app checking whether a PC is on the other
+        // end of the USB cable (Discovery.probeUsb), every scan. Not worth a line.
+        Err(e) if is_disconnect(&e) => return Ok(None),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            return Err(format!("no hello within {} s, closed", HELLO_TIMEOUT.as_secs()).into());
         }
-    })?;
+        Err(e) => return Err(e.into()),
+    };
     if kind != protocol::HELLO {
         return Err(format!("expected HELLO, got message type {kind}").into());
     }
