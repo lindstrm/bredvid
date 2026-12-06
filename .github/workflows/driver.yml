@@ -9,7 +9,7 @@ name: driver
 
 on:
   push:
-    branches: [main, driver-default]
+    branches: [main]
     paths:
       - "driver/**"
       - ".github/workflows/driver.yml"

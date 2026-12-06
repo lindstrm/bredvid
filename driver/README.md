@@ -196,13 +196,13 @@ that lands on another slot keeps its place.
 ## Build
 
 GitHub Actions builds it: [`.github/workflows/driver.yml`](../.github/workflows/driver.yml)
-runs on pull requests and on pushes to `main` and `driver-default` that touch `driver/**` (or
-by hand), on `windows-2022` (which has the WDK 10.0.26100 that matches its SDK), with LLVM for
-bindgen and the pinned `1.98.1-x86_64-pc-windows-msvc` toolchain. It builds the **unsigned**
+runs on pull requests and on pushes to `main` that touch `driver/**` (or by hand), on
+`windows-2022` (which has the WDK 10.0.26100 that matches its SDK), with LLVM for bindgen
+and the pinned `1.98.1-x86_64-pc-windows-msvc` toolchain. It builds the **unsigned**
 package, checks the DLL is not linked with `/INTEGRITYCHECK`, and uploads the artifact
 `bredvid-display-<sha>`: the package, `install-local.ps1`, `nefconc.exe` (NefCon v1.21.1,
 checked by sha256), `TESTING.txt`, this README and the licenses. The installer's build script
-takes the package from a pinned run of this workflow (`installer/deps.lock`).
+takes the package that one such run built, pinned by sha256 in `installer/deps.lock`.
 
 On a Windows PC with Visual Studio Build Tools (x64 C++), WDK 10.0.26100 matching the SDK,
 LLVM and rustup:
