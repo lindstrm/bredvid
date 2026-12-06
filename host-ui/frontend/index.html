@@ -50,6 +50,10 @@
           </select></span>
         </div>
         <div class="row">
+          <span class="lab"><label for="match">Match the device’s resolution</label><span class="sub" id="match-note">Your screens may go dark for a moment while Windows switches.</span></span>
+          <input class="tg" id="match" type="checkbox" role="switch" checked aria-describedby="match-note set-note">
+        </div>
+        <div class="row">
           <label for="usb">Connect when a device is plugged in over USB</label>
           <input class="tg" id="usb" type="checkbox" role="switch" checked>
         </div>
@@ -57,7 +61,7 @@
           <label for="login">Start with Windows</label>
           <input class="tg" id="login" type="checkbox" role="switch">
         </div>
-        <p class="note" id="set-note">Picture quality and frame rate apply from the next connection.</p>
+        <p class="note" id="set-note">Quality, frame rate and matching apply from the next connection.</p>
         <p class="err" id="set-err" role="alert" hidden></p>
       </section>
     </div>

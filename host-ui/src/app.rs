@@ -320,11 +320,13 @@ fn start_server(app: AppHandle, shared: Arc<Shared>) {
     });
 }
 
-/// Settings the server reads per session, and the USB switch.
+/// Settings the server reads per session (bitrate, fps, resolution
+/// matching), and the USB switch.
 fn apply(control: &Control, s: &Settings) {
     control.set_settings(StreamSettings {
         bitrate_kbps: s.bitrate_kbps,
         fps: s.fps,
+        match_resolution: s.match_resolution,
     });
     control.set_usb_enabled(s.connect_on_usb);
 }
@@ -543,7 +545,7 @@ fn forget_device(shared: State<'_, Arc<Shared>>, device_id: String) -> Result<bo
 }
 
 /// Saves and applies the settings; returns what was stored (numbers are
-/// clamped). Bitrate and fps apply from the next session on.
+/// clamped). Bitrate, fps and resolution matching apply from the next session on.
 #[tauri::command(rename_all = "snake_case")]
 fn set_settings(
     app: AppHandle,

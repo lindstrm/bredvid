@@ -76,7 +76,8 @@
     "bitrate_kbps": 20000,
     "fps": 0,
     "connect_on_usb": true,
-    "start_with_windows": false
+    "start_with_windows": false,
+    "match_resolution": true
   },
   "log_path": "C:\\Users\\jocke\\AppData\\Roaming\\Bredvid\\bredvid.log"
 }

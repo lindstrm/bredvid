@@ -132,6 +132,7 @@ window.__BREDVID_FAKE__ = (() => {
           fps: clamp(Math.round(s.fps), 0, 240),
           connect_on_usb: !!s.connect_on_usb,
           start_with_windows: !!s.start_with_windows,
+          match_resolution: !!s.match_resolution,
         };
         if (P.get("reject") === "1" && clean.start_with_windows !== state.settings.start_with_windows) {
           clean.start_with_windows = state.settings.start_with_windows;

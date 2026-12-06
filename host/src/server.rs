@@ -23,6 +23,7 @@ use crate::protocol::{
     self, Challenge, Close, Hello, PROTO_VERSION, PairRequired, Paired, StreamStart, to_hex,
 };
 use crate::usb;
+use crate::vdd;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -156,6 +157,9 @@ pub struct StreamSettings {
     pub bitrate_kbps: u32,
     /// Capture rate; 0 = the device's refresh rate.
     pub fps: u32,
+    /// Switch the virtual display to the device's resolution before
+    /// streaming (adding the mode to VDD's settings if needed); see [`vdd`].
+    pub match_resolution: bool,
 }
 
 /// How frames get captured and encoded.
@@ -211,6 +215,9 @@ pub struct Config {
     /// Errors may name the console host's flags (--port, --output, --list,
     /// --encoder); a UI leaves this false for plain wording.
     pub console: bool,
+    /// Make the virtual display the device's size before streaming (the
+    /// console host's `--keep-resolution` turns it off); see [`vdd`].
+    pub match_resolution: bool,
 }
 
 impl Default for Config {
@@ -224,6 +231,7 @@ impl Default for Config {
             bitrate_kbps: 20_000,
             ffmpeg: "ffmpeg".into(),
             console: false,
+            match_resolution: true,
         }
     }
 }
@@ -304,6 +312,7 @@ impl Control {
             settings: Mutex::new(StreamSettings {
                 bitrate_kbps: config.bitrate_kbps,
                 fps: config.fps.unwrap_or(0),
+                match_resolution: config.match_resolution,
             }),
             usb: Arc::new(AtomicBool::new(true)),
             current: Mutex::new(None),
@@ -794,10 +803,15 @@ fn run_session(
     ));
 
     let config = &ctx.config;
-    let (source, display) = match pick_source(ctx, hello) {
+    let wanted = ctx.control.settings();
+    let (source, display) = match pick_source(ctx, hello, wanted.match_resolution, live) {
         Ok(s) => s,
         Err(msg) => return refuse(&mut w, msg),
     };
+    // Stopped (taken over, disconnected) while the display was switching.
+    if live.stop_reason().is_some() {
+        return Ok(());
+    }
     let (width, height) = source.size();
     let start = StreamStart {
         codec: "h264".into(),
@@ -807,7 +821,6 @@ fn run_session(
     protocol::write_msg(&mut w, protocol::STREAM_START, &serde_json::to_vec(&start)?)?;
     w.flush()?;
 
-    let wanted = ctx.control.settings();
     let fps = if wanted.fps > 0 {
         wanted.fps
     } else {
@@ -972,8 +985,15 @@ fn refuse<T>(w: &mut impl Write, msg: String) -> BoxResult<T> {
 }
 
 /// What to capture, and the captured display's device name (`None` for the
-/// test pattern).
-fn pick_source(ctx: &Ctx, hello: &Hello) -> Result<(Source, Option<String>), String> {
+/// test pattern). With `match_resolution`, a VDD display that isn't the
+/// device's size is switched to it first ([`vdd::match_display`]); that can
+/// refuse the connection while Windows asks for permission to add the mode.
+fn pick_source(
+    ctx: &Ctx,
+    hello: &Hello,
+    match_resolution: bool,
+    live: &Live,
+) -> Result<(Source, Option<String>), String> {
     let config = &ctx.config;
     if config.test {
         return Ok((
@@ -984,20 +1004,37 @@ fn pick_source(ctx: &Ctx, hello: &Hello) -> Result<(Source, Option<String>), Str
             None,
         ));
     }
-    let outputs = display::outputs()?;
-    let see_list = if config.console { "; see --list" } else { "" };
-    let no_vdd = if config.console {
-        "no Virtual Display Driver monitor found: install VDD and enable a display, or pick one with --output (see --list)"
-    } else {
-        "no virtual display found; install the Virtual Display Driver and turn on a display in its settings"
-    };
-    let out = match config.output {
-        Some((a, o)) => outputs
+    let mut outputs = display::outputs()?;
+    let mut out = choose_output(ctx, &outputs)?;
+    if match_resolution
+        && out.is_virtual()
+        && (out.width, out.height) != (hello.width, hello.height)
+    {
+        let nth = outputs[..out_index(&outputs, out)]
             .iter()
-            .find(|x| x.adapter == a && x.output == o)
-            .ok_or(format!("no display {a}:{o}{see_list}"))?,
-        None => outputs.iter().find(|x| x.is_virtual()).ok_or(no_vdd)?,
-    };
+            .filter(|o| o.is_virtual())
+            .count();
+        let req = vdd::Request {
+            width: hello.width,
+            height: hello.height,
+            fps: hello.fps,
+            nth,
+        };
+        let cancel = || live.stop_reason().is_some();
+        if let vdd::Outcome::Refuse(msg) = vdd::match_display(&req, &cancel, &|l| ctx.log(l)) {
+            return Err(msg);
+        }
+        // Read again: the size changed, and after a driver reload the
+        // display may have another name (or still be on its way back).
+        outputs = display::outputs()?;
+        out = choose_output(ctx, &outputs).map_err(|e| {
+            if config.output.is_none() {
+                "the virtual display went away while Bredvid was changing its resolution; connect again in a moment".to_string()
+            } else {
+                e
+            }
+        })?;
+    }
     if (out.width, out.height) != (hello.width, hello.height) {
         ctx.log(format!(
             "  note: {} is {}x{} but the client is {}x{}; set the display to {}x{} in Windows display settings for a sharp picture",
@@ -1019,6 +1056,37 @@ fn pick_source(ctx: &Ctx, hello: &Hello) -> Result<(Source, Option<String>), Str
         },
         Some(out.device_name.clone()),
     ))
+}
+
+fn out_index(outputs: &[display::Output], out: &display::Output) -> usize {
+    outputs
+        .iter()
+        .position(|o| std::ptr::eq(o, out))
+        .unwrap_or(0)
+}
+
+/// The display to capture: `--output`, or else the first VDD display.
+fn choose_output<'a>(
+    ctx: &Ctx,
+    outputs: &'a [display::Output],
+) -> Result<&'a display::Output, String> {
+    let config = &ctx.config;
+    let see_list = if config.console { "; see --list" } else { "" };
+    let no_vdd = if config.console {
+        "no Virtual Display Driver monitor found: install VDD and enable a display, or pick one with --output (see --list)"
+    } else {
+        "no virtual display on this PC; run Bredvid Setup again to install it"
+    };
+    match config.output {
+        Some((a, o)) => outputs
+            .iter()
+            .find(|x| x.adapter == a && x.output == o)
+            .ok_or(format!("no display {a}:{o}{see_list}")),
+        None => outputs
+            .iter()
+            .find(|x| x.is_virtual())
+            .ok_or_else(|| no_vdd.to_string()),
+    }
 }
 
 /// Reads ffmpeg's output and queues packets for the socket. When the socket

@@ -14,6 +14,12 @@ mod app;
 
 #[cfg(windows)]
 fn main() {
+    // The elevated helper the server starts to add a mode to the Virtual
+    // Display Driver's settings (`--vdd-add-mode WxH@HZ`). First, so Tauri's
+    // single-instance plugin never hands it to the running app.
+    if let Some(code) = bredvid_host::vdd::helper_exit_code() {
+        std::process::exit(code);
+    }
     app::run();
 }
 

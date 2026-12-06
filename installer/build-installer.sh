@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Builds the Windows installer: installer/out/Bredvid-Setup-<version>.exe.
+#
+# It does not build Rust. It packs the exes that are already built:
+#   installer/build-installer.sh [--ui bredvid.exe] [--host bredvid-host.exe] [--version X.Y.Z]
+# Defaults: host-ui/target/x86_64-pc-windows-gnullvm/release/bredvid.exe,
+#           host/target/x86_64-pc-windows-gnullvm/release/bredvid-host.exe,
+#           the version in host-ui/Cargo.toml.
+# Environment: BREDVID_UI_EXE, BREDVID_HOST_EXE, BREDVID_VERSION,
+#   BREDVID_INSTALLER_CACHE      downloads (default /mnt/tank/toolchains/bredvid-installer-cache)
+#   BREDVID_INSTALLER_TOOLCHAIN  Wine + Inno Setup (default /mnt/tank/toolchains/bredvid-installer)
+#
+# Steps: download what deps.lock pins (checks sha256, fails on a mismatch),
+# set up portable Wine with Inno Setup 6 on the first run, fill installer/build/
+# (exes, adb, the VDD driver, nefconw, the driver's signing certificate,
+# vdd_settings.xml), then compile bredvid.iss with ISCC under Wine.
+# Needs: bash, curl, sha256sum, unzip, tar (xz), openssl, python3; on the first
+# run also xvfb-run (Inno Setup's own installer wants a display). No root.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(dirname "$here")
+cache=${BREDVID_INSTALLER_CACHE:-/mnt/tank/toolchains/bredvid-installer-cache}
+toolchain=${BREDVID_INSTALLER_TOOLCHAIN:-/mnt/tank/toolchains/bredvid-installer}
+ui_exe=${BREDVID_UI_EXE:-$repo/host-ui/target/x86_64-pc-windows-gnullvm/release/bredvid.exe}
+host_exe=${BREDVID_HOST_EXE:-$repo/host/target/x86_64-pc-windows-gnullvm/release/bredvid-host.exe}
+version=${BREDVID_VERSION:-}
+
+die() { echo "build-installer: $*" >&2; exit 1; }
+step() { echo "== $*"; }
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --ui) ui_exe=${2:?--ui needs a path}; shift 2 ;;
+        --host) host_exe=${2:?--host needs a path}; shift 2 ;;
+        --version) version=${2:?--version needs X.Y.Z}; shift 2 ;;
+        -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
+        *) die "unknown argument: $1 (see --help)" ;;
+    esac
+done
+
+for tool in curl sha256sum unzip tar xz openssl python3; do
+    command -v "$tool" >/dev/null || die "$tool is missing"
+done
+
+if [ -z "$version" ]; then
+    version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$repo/host-ui/Cargo.toml" | head -n1)
+fi
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version '$version' isn't X.Y.Z"
+
+for exe in "$ui_exe" "$host_exe"; do
+    [ -f "$exe" ] || die "$exe not found (build it first, or pass --ui/--host)"
+    [ "$(head -c2 "$exe")" = "MZ" ] || die "$exe isn't a Windows executable"
+done
+
+# ---------------------------------------------------------------- downloads
+mkdir -p "$cache"
+
+# fetch <name>: prints the cached file's path once its sha256 matches deps.lock.
+fetch() {
+    local name=$1 sha url file got
+    read -r sha url < <(awk -v n="$name" '$1 == n { print $2, $3 }' "$here/deps.lock")
+    [ -n "${url:-}" ] || die "deps.lock has no '$name'"
+    file=$cache/${url##*/}
+    if [ ! -f "$file" ]; then
+        echo "   downloading $url" >&2
+        curl -fL --retry 3 --silent --show-error -o "$file.part" "$url" || die "download failed: $url"
+        mv "$file.part" "$file"
+    fi
+    got=$(sha256sum "$file" | cut -d' ' -f1)
+    if [ "$got" != "$sha" ]; then
+        mv -f "$file" "$file.mismatch"
+        die "sha256 mismatch for $name ($url): got $got, deps.lock says $sha; moved it to $file.mismatch"
+    fi
+    echo "   ok  $name  $sha  ${file##*/}" >&2
+    printf '%s\n' "$file"
+}
+
+step "dependencies (deps.lock, cache $cache)"
+vdd_zip=$(fetch vdd)
+nefcon_zip=$(fetch nefcon)
+adb_zip=$(fetch platform-tools)
+inno_exe=$(fetch innosetup)
+wine_tar=$(fetch wine)
+
+# ---------------------------------------------------------------- toolchain
+wine_dir=$toolchain/$(basename "$wine_tar" .tar.xz)
+prefix=$toolchain/prefix
+wine=$wine_dir/bin/wine
+wineserver=$wine_dir/bin/wineserver
+inno_ver=$(basename "$inno_exe" .exe) # innosetup-6.7.4
+iscc_unix=$prefix/drive_c/$inno_ver/ISCC.exe
+iscc_win="C:\\$inno_ver\\ISCC.exe"
+
+export WINEPREFIX=$prefix
+export WINEDEBUG=-all
+# No Mono/Gecko install prompts, no menu entries or file associations on the host.
+export WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=d"
+unset DISPLAY WAYLAND_DISPLAY
+
+started_wine=0
+cleanup() { if [ "$started_wine" = 1 ]; then "$wineserver" -k 2>/dev/null || true; fi; }
+trap cleanup EXIT
+
+step "toolchain ($toolchain)"
+mkdir -p "$toolchain"
+if [ ! -x "$wine" ]; then
+    echo "   unpacking $(basename "$wine_tar")"
+    tar -xJf "$wine_tar" -C "$toolchain"
+    [ -x "$wine" ] || die "no $wine after unpacking $wine_tar"
+fi
+if [ ! -f "$iscc_unix" ]; then
+    started_wine=1
+    if [ ! -f "$prefix/system.reg" ]; then
+        echo "   creating the Wine prefix"
+        "$wine" wineboot -i >/dev/null 2>&1 || die "wineboot failed"
+        "$wineserver" -w
+    fi
+    echo "   installing $inno_ver into the prefix"
+    # Setup creates windows even when very silent, so it gets a throwaway X
+    # server (xvfb-run starts and stops it). ISCC itself needs no display.
+    command -v xvfb-run >/dev/null || die "xvfb-run (Xvfb) is needed once, to install Inno Setup"
+    xvfb-run -a "$wine" "$inno_exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER \
+        "/DIR=C:\\$inno_ver" /NOICONS "/LOG=C:\\$inno_ver-install.log" >/dev/null 2>&1 ||
+        die "the Inno Setup installer failed; see $prefix/drive_c/$inno_ver-install.log"
+    "$wineserver" -k 2>/dev/null || true
+    [ -f "$iscc_unix" ] || die "ISCC.exe isn't in $prefix/drive_c/$inno_ver after installing"
+fi
+echo "   $iscc_unix"
+
+# ---------------------------------------------------------------- build dir
+build=$here/build
+step "staging $build"
+rm -rf "$build"
+mkdir -p "$build/app" "$build/driver/certs" "$build/licenses"
+
+cp "$ui_exe" "$build/app/bredvid.exe"
+cp "$host_exe" "$build/app/bredvid-host.exe"
+unzip -q -j "$adb_zip" platform-tools/adb.exe platform-tools/AdbWinApi.dll platform-tools/AdbWinUsbApi.dll -d "$build/app"
+unzip -q -p "$adb_zip" platform-tools/NOTICE.txt >"$build/licenses/android-platform-tools-NOTICE.txt"
+unzip -q -j "$vdd_zip" MttVDD.inf MttVDD.cat MttVDD.dll vdd_settings.xml -d "$build/driver"
+unzip -q -j "$nefcon_zip" x64/nefconw.exe -d "$build/driver"
+mv "$build/driver/vdd_settings.xml" "$build/vdd_settings.default.xml"
+python3 "$here/make-vdd-settings.py" "$build/vdd_settings.default.xml" "$build/driver/vdd_settings.xml" | sed 's/^/   /'
+cp "$here/THIRD-PARTY-NOTICES.txt" "$build/THIRD-PARTY-NOTICES.txt"
+cp "$repo/host-ui/icons/icon.ico" "$build/bredvid.ico"
+
+# The driver's catalog is signed by SignPath Foundation. Windows asks "Would
+# you like to install this device software?" unless that publisher is in
+# LocalMachine\TrustedPublisher, so the installer adds the signing (leaf)
+# certificate there. Only the leaf: the CA certificates do nothing in that store.
+openssl pkcs7 -inform DER -in "$build/driver/MttVDD.cat" -print_certs -out "$build/cat-certs.pem" ||
+    die "couldn't read the certificates in MttVDD.cat"
+awk -v d="$build" '/-----BEGIN CERTIFICATE-----/ { n++; f = d "/cat-cert" n ".pem" } f { print > f } /-----END CERTIFICATE-----/ { close(f); f = "" }' "$build/cat-certs.pem"
+leaves=0
+for pem in "$build"/cat-cert*.pem; do
+    subject=$(openssl x509 -in "$pem" -noout -subject -nameopt oneline)
+    ext=$(openssl x509 -in "$pem" -noout -ext basicConstraints,extendedKeyUsage 2>/dev/null || true)
+    if grep -q "CA:TRUE" <<<"$ext" || ! grep -q "Code Signing" <<<"$ext"; then
+        echo "   cat certificate (CA, not shipped): $subject"
+        continue
+    fi
+    thumb=$(openssl x509 -in "$pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+    openssl x509 -in "$pem" -outform DER -out "$build/driver/certs/$thumb.cer"
+    echo "   driver signing certificate: $subject, sha1 $thumb, until $(openssl x509 -in "$pem" -noout -enddate | sed 's/.*=//')"
+    leaves=$((leaves + 1))
+done
+[ "$leaves" -ge 1 ] || die "no code-signing certificate found in MttVDD.cat"
+rm -f "$build"/cat-cert*.pem "$build/cat-certs.pem"
+
+# ---------------------------------------------------------------- compile
+winpath() { local p=$1; printf 'Z:%s' "${p//\//\\}"; }
+out=$here/out
+mkdir -p "$out"
+name=Bredvid-Setup-$version
+rm -f "$out/$name.exe"
+
+step "compiling bredvid.iss (Inno Setup $inno_ver under Wine)"
+started_wine=1
+set +e
+"$wine" "$iscc_win" "/DAppVersion=$version" "/DBuildDir=$(winpath "$build")" \
+    "/O$(winpath "$out")" "/F$name" "$(winpath "$here/bredvid.iss")" 2>&1 |
+    tr -d '\r' >"$build/iscc.log"
+status=${PIPESTATUS[0]}
+set -e
+"$wineserver" -w
+grep -i -E '^(warning|error)|warning:|error|successful compile' "$build/iscc.log" | sed 's/^/   /' || true
+[ "$status" -eq 0 ] || die "ISCC failed with exit code $status (log: $build/iscc.log)"
+[ -f "$out/$name.exe" ] || die "ISCC succeeded but $out/$name.exe is missing"
+
+warnings=$(grep -c -i 'warning' "$build/iscc.log" || true)
+step "done"
+echo "   $out/$name.exe"
+echo "   size   $(stat -c %s "$out/$name.exe") bytes"
+echo "   sha256 $(sha256sum "$out/$name.exe" | cut -d' ' -f1)"
+echo "   ISCC warnings: $warnings (log: $build/iscc.log)"

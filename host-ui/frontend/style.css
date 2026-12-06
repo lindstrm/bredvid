@@ -148,6 +148,8 @@ h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 #dev-err { margin-top: 6px; }
 
 .row { display: flex; justify-content: space-between; align-items: center; gap: 16px; min-height: 36px; }
+.row .lab { display: flex; flex-direction: column; min-width: 0; padding: 3px 0; }
+.row .sub { font-size: 12.5px; line-height: 1.35; color: var(--faint); }
 .row .val { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
 .row .val output { min-width: 7ch; text-align: right; }
 .tg { appearance: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; border: 1px solid var(--faint); background: none; position: relative; cursor: pointer; transition: background .15s; flex: none; }

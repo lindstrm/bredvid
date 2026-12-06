@@ -10,6 +10,7 @@ pub mod pairing;
 pub mod protocol;
 pub mod server;
 pub mod usb;
+pub mod vdd;
 
 #[cfg(windows)]
 pub mod capture;

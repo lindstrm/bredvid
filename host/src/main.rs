@@ -1,5 +1,5 @@
-use bredvid_host::display;
 use bredvid_host::server::{self, Config, Event, Pipeline};
+use bredvid_host::{display, vdd};
 use std::process::exit;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +16,10 @@ Usage: bredvid-host [options]
   --fps N          capture rate (default: the client's refresh rate)
   --bitrate KBPS   video bitrate (default 20000)
   --ffmpeg PATH    ffmpeg executable for nvenc/x264 (default: ffmpeg on PATH)
+  --keep-resolution
+                   leave the virtual display's resolution alone (by default it
+                   is switched to the device's, adding the mode to the Virtual
+                   Display Driver's settings when needed)
 ";
 
 struct Args {
@@ -51,6 +55,7 @@ fn parse_args() -> Result<Args, String> {
             "--fps" => a.fps = Some(value()?.parse().map_err(|_| bad("--fps"))?),
             "--bitrate" => a.bitrate_kbps = value()?.parse().map_err(|_| bad("--bitrate"))?,
             "--ffmpeg" => a.ffmpeg = value()?.into(),
+            "--keep-resolution" => a.match_resolution = false,
             "-h" | "--help" => {
                 print!("{USAGE}");
                 exit(0);
@@ -62,6 +67,11 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() {
+    // The elevated helper the host starts to add a mode to VDD's settings
+    // (`--vdd-add-mode WxH@HZ`); handled before anything else.
+    if let Some(code) = vdd::helper_exit_code() {
+        exit(code);
+    }
     let args = parse_args().unwrap_or_else(|e| {
         eprintln!("{e}\n\n{USAGE}");
         exit(2);

@@ -355,13 +355,18 @@
         };
       }
       case "mismatch": {
-        const disp = short(x.display);
+        const disp = esc(short(x.display));
+        const want = size(x.client_width, x.client_height);
+        // Matching on: it was tried and didn't work (the log says why). Off: the user's choice.
+        const more = s.settings.match_resolution
+          ? `Bredvid couldn’t switch ${disp} to ${want} by itself (Open log says why). Set it there, or connect again to retry.`
+          : `Set ${disp} to ${want} there, or turn on “Match the device’s resolution” below and connect again.`;
         return {
           cls: "s-warn",
           html: `${h1(`${esc(x.device)} is showing a stretched picture.`)}<div class="a1">${button("disconnect", "Disconnect")}</div>
-<p class="facts">${esc(disp)} is ${size(x.width, x.height)} and the tablet is ${size(x.client_width, x.client_height)}, so text looks soft.</p>
+<p class="facts">${disp} is ${size(x.width, x.height)} and the tablet is ${want}, so text looks soft.</p>
 <div class="a2">${button("open_display_settings", "Open display settings", { cls: "btn pri" })}</div>
-<p class="more">Set ${esc(disp)} to ${size(x.client_width, x.client_height)} there. If that size isn’t listed, add it in Virtual Display Driver’s settings first.</p>${err}`,
+<p class="more">${more}</p>${err}`,
         };
       }
       case "nodriver": {
@@ -369,9 +374,9 @@
         const why = le && le.error ? `<p class="more">${esc(le.device)} couldn’t connect: ${esc(le.error)}</p>` : "";
         return {
           cls: "s-warn",
-          html: `${h1("Install the Virtual Display Driver.")}
-<p class="facts">It makes the extra display that the tablet shows. If it’s installed, turn a display on in its settings.</p>
-<div class="a2 acts"><span>opens its download page</span>${button("open_vdd_page", "Get the driver", { cls: "btn pri" })}</div>${why}${err}`,
+          html: `${h1("Bredvid’s virtual display isn’t installed.")}
+<p class="facts">It makes the extra display that the tablet shows. Run Bredvid Setup again to install it.</p>
+<div class="a2 acts"><span>installing it by hand?</span>${button("open_vdd_page", "Driver download page")}</div>${why}${err}`,
         };
       }
       case "server":
@@ -473,8 +478,8 @@
   function renderFoot(s) {
     const d = s.driver;
     const drv = d.found
-      ? `<span class="drv"><i class="dot" aria-hidden="true"></i>Virtual Display Driver · ready · ${esc(short(d.device_name))}</span>`
-      : '<span class="drv bad"><i class="dot" aria-hidden="true"></i>Virtual Display Driver · not found</span>';
+      ? `<span class="drv"><i class="dot" aria-hidden="true"></i>Virtual display · ready · ${esc(short(d.device_name))}</span>`
+      : '<span class="drv bad"><i class="dot" aria-hidden="true"></i>Virtual display · not found</span>';
     const err = errs.foot ? `<span class="err">${esc(errs.foot)}</span>` : "";
     setHTML($("foot"), `${drv}<span class="r">${err}${button("open_log", "Open log", { cls: "link quiet", attrs: ` title="${esc(s.log_path)}"` })}<span>bredvid ${esc(s.host.version)}</span></span>`);
   }
@@ -482,7 +487,7 @@
   // ------------------------------------------------------------------ settings
 
   const set = { busy: false, again: false, want: null, dragging: false };
-  const ctl = { bitrate: $("bitrate"), out: $("bitrate-out"), fps: $("fps"), usb: $("usb"), login: $("login") };
+  const ctl = { bitrate: $("bitrate"), out: $("bitrate-out"), fps: $("fps"), match: $("match"), usb: $("usb"), login: $("login") };
   const mbit = (kbps) => `${Number.isInteger(kbps / 1000) ? kbps / 1000 : (kbps / 1000).toFixed(1)} Mbit/s`;
 
   function renderSettings(s) {
@@ -507,6 +512,7 @@
       custom.textContent = `${v.fps} fps`;
     } else if (custom) custom.remove();
     ctl.fps.value = String(v.fps);
+    ctl.match.checked = v.match_resolution;
     ctl.usb.checked = v.connect_on_usb;
     ctl.login.checked = v.start_with_windows;
     const e = $("set-err");
@@ -560,6 +566,7 @@
     change({ bitrate_kbps: Number(ctl.bitrate.value) * 1000 });
   });
   ctl.fps.addEventListener("change", () => change({ fps: Number(ctl.fps.value) }));
+  ctl.match.addEventListener("change", () => change({ match_resolution: ctl.match.checked }));
   ctl.usb.addEventListener("change", () => change({ connect_on_usb: ctl.usb.checked }));
   ctl.login.addEventListener("change", () => change({ start_with_windows: ctl.login.checked }));
 

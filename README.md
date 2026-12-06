@@ -11,13 +11,36 @@ Virtual Display Driver ──> bredvid-host (Desktop Duplication + the GPU's H.2
 - `host/`: Rust, no ffmpeg. Finds the virtual monitor, captures it with Desktop Duplication, converts and encodes it on the GPU (Media Foundation), and streams H.264 to one client at a time (a new connection takes over).
 - `host-ui/`: Bredvid for Windows, the tray app (`bredvid.exe`, Tauri 2) around the host library.
 - `android/`: Kotlin, no dependencies. Decodes the stream full-screen with low-latency MediaCodec.
+- `installer/`: the Windows installer (Inno Setup), see [Install on Windows](#install-on-windows).
 - `web/`: the project's web page. Static files, no build step; preview it with `python3 -m http.server --directory web`. The two window screenshots in `web/img/` are `host-ui/frontend` opened as `index.html?fixture=streaming` at 1000×780 (2x scale), once dark and once light. Capture them from a copy whose `fixtures/streaming.json` has the PC's name and address replaced (`STUDY-PC`, `192.168.1.10`), so the real ones aren't published.
 - Wire protocol: [`host/src/protocol.rs`](host/src/protocol.rs); pairing rules: [`host/src/pairing.rs`](host/src/pairing.rs).
 
+## Install on Windows
+
+`Bredvid-Setup-<version>.exe` sets up the PC side in one go, with one UAC prompt (it needs administrator rights for the driver and the firewall):
+
+- **Bredvid** (the tray app) and `bredvid-host.exe` (the console host, for diagnostics) in `C:\Program Files\Bredvid`, with adb next to them for USB, so there's nothing else to install.
+- **The Virtual Display Driver** (26.12.3), silently, if no VDD device exists yet. A VDD you already have is left as it is, whatever its version. Setup adds the driver's publisher (SignPath Foundation) to the computer's Trusted Publishers so Windows doesn't ask, then installs the driver with nefcon. If that fails, Bredvid is still installed and Setup tells you how to install the driver yourself.
+- **VDD's settings file** with common tablet and phone resolutions added. When Setup installs the driver, the file (and the driver's logs) live in `C:\ProgramData\Bredvid\Display`, set through VDD's `VDDPATH` registry value, so nothing named VirtualDisplayDriver appears on `C:\`. A VDD you had before keeps its own place (`C:\VirtualDisplayDriver` or wherever `VDDPATH` points), and an existing settings file is never replaced. Setup lets local users change that file and its folder, so Bredvid can add your device's resolution without asking for administrator rights.
+- **Windows Firewall rules** that let devices on private and work (domain) networks reach Bredvid (TCP and UDP, port 7373 by default). On a public network Windows asks as usual.
+- A Start menu shortcut, a desktop shortcut if you tick it, and **Launch Bredvid** on the last page (it runs as you, not as administrator). Start with Windows is a setting inside Bredvid.
+
+Windows SmartScreen warns "Windows protected your PC" because Bredvid isn't code-signed yet: click **More info**, then **Run anyway**. Bredvid's window needs the WebView2 runtime, which is built into Windows 11 and current Windows 10; Setup doesn't install it.
+
+**Upgrade:** run the newer Setup. It closes Bredvid (and the adb it started) first and keeps your settings, paired devices and driver.
+
+**Uninstall:** Settings → Apps → Bredvid → Uninstall. It closes Bredvid and removes the program, its shortcuts, the firewall rules and the start-with-Windows entry, then asks whether to remove the Virtual Display Driver too (No unless you choose Yes). It leaves `%APPDATA%\Bredvid` (settings, paired devices, log: delete that folder to forget every device) and the driver with its settings if you kept it. Removing the driver also removes `C:\ProgramData\Bredvid\Display`; a settings file in another folder stays.
+
+**Silent:** `Bredvid-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=setup.log`; uninstall with `"C:\Program Files\Bredvid\unins000.exe" /VERYSILENT` (add `/REMOVEVDD=yes` to remove the driver too). Setup always writes a log to `%TEMP%` ("Setup Log <date> #<n>.txt", including the driver step); nefcon's own log is `C:\Program Files\Bredvid\driver\nefcon-install.log`.
+
+**Building it** (on Linux, no Windows needed): build the two Windows exes first (`host-ui/build-windows.sh` for `bredvid.exe`, and `bredvid-host.exe` for `x86_64-pc-windows-gnullvm`), then run `installer/build-installer.sh`. It downloads the dependencies pinned in `installer/deps.lock` (VDD, nefcon, Android platform-tools, Inno Setup, portable Wine; each checked against its sha256), sets up Wine with Inno Setup 6 under `/mnt/tank/toolchains/bredvid-installer` the first time, compiles `installer/bredvid.iss` and writes `installer/out/Bredvid-Setup-<version>.exe`. `--ui`, `--host` and `--version` override the defaults; `--help` lists everything. The bundled programs' licenses are in `installer/THIRD-PARTY-NOTICES.txt`, which Setup installs next to Bredvid.
+
 ## Windows host
 
+The steps for running the host from source, without the installer:
+
 1. Install the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases): run Virtual Driver Control as administrator, choose **Install Driver**, and set the display count to 1.
-2. In **Settings → System → Display**, set the virtual display to the device's resolution (Galaxy Tab S6: 2560×1600) and place it next to your main screen.
+2. In **Settings → System → Display**, place the virtual display next to your main screen. Its resolution is set for you when a device connects (see [Automatic resolution](#automatic-resolution)).
 3. For USB, install the Android platform tools (Wi-Fi needs nothing):
 
    ```powershell
@@ -34,6 +57,10 @@ Virtual Display Driver ──> bredvid-host (Desktop Duplication + the GPU's H.2
 
    For Wi-Fi, allow it through the firewall when Windows asks. `--help` lists the options (port, encoder, bitrate, fps, display). `--encoder nvenc` or `--encoder x264` use the older ffmpeg pipeline instead, which needs ffmpeg on the PATH.
 
+### Automatic resolution
+
+When a device connects and the virtual display isn't its size, the host makes them match before it streams. If Windows already offers the device's resolution for the virtual display, it switches to it (the display keeps that resolution afterwards). If not, it first adds the mode to the Virtual Display Driver's `vdd_settings.xml` (in the folder VDD's `VDDPATH` registry value points to: `C:\ProgramData\Bredvid\Display` when Bredvid's Setup installed the driver, otherwise usually `C:\VirtualDisplayDriver`; only a `<resolution>` entry is added, the rest of the file stays as it is) and reloads the driver, which takes the virtual display away for a moment. Your screens may go dark briefly while Windows switches. If only administrators may write to that folder, Windows asks once (a UAC prompt) to let Bredvid add the mode, and the tablet says so: allow it, then connect again. If anything else goes wrong, the host streams at the current size as before and the log says why. To turn it off, switch off **Match the device's resolution** in the tray app's settings, or start `bredvid-host` with `--keep-resolution`.
+
 ## Bredvid for Windows (tray app)
 
 `bredvid.exe` (in `host-ui/`) is the same host with a window and a tray icon instead of a console. `bredvid-host.exe` (in `host/`) stays the console program with the flags above; both use port 7373, so run one at a time (the tray app keeps retrying and says so in its window while the port is taken).
@@ -41,9 +68,9 @@ Virtual Display Driver ──> bredvid-host (Desktop Duplication + the GPU's H.2
 - It lives in the tray: closing the window hides it; **Quit** is in the tray menu, along with the current status and **Disconnect**. Left-click the icon to open the window. A second launch just opens the running one.
 - When a device on the network asks to pair, the window pops up with the code.
 - **Disconnect** (or forgetting the device that's streaming) tells the tablet, which goes back to its start screen instead of reconnecting.
-- Settings (bitrate, frame rate, connect on USB, start with Windows) are saved in `%APPDATA%\Bredvid\settings.json`, next to `pairing.json`. Start with Windows launches it hidden in the tray (`bredvid.exe --minimized`).
+- Settings (bitrate, frame rate, match the device's resolution, connect on USB, start with Windows) are saved in `%APPDATA%\Bredvid\settings.json`, next to `pairing.json`. Start with Windows launches it hidden in the tray (`bredvid.exe --minimized`).
 - Its log is `%APPDATA%\Bredvid\bredvid.log` (the previous run's is `bredvid.old.log`): the lines `bredvid-host` would print.
-- The window shows your displays as Windows arranges them, with the one the tablet shows lit and where it sits ("Now: right of display 2"; move it in Windows' display settings), one line on what's happening with the one thing to do about it (Disconnect, open display settings when the sizes don't match, get the Virtual Display Driver), the live bitrate, the paired devices with **Forget**, and the settings. It follows Windows' light or dark mode.
+- The window shows your displays as Windows arranges them, with the one the tablet shows lit and where it sits ("Now: right of display 2"; move it in Windows' display settings), one line on what's happening with the one thing to do about it (Disconnect, open display settings when the sizes still don't match, get the Virtual Display Driver), the live bitrate, the paired devices with **Forget**, and the settings. It follows Windows' light or dark mode.
 - Needs Windows 10 or later with the WebView2 runtime (built into Windows 11 and current Windows 10).
 - The window's font is [Mona Sans](https://github.com/github/mona-sans) (SIL Open Font License 1.1, `host-ui/frontend/fonts/OFL.txt`).
 

@@ -52,7 +52,8 @@ BASE = {
          "last_seen": 1796517200, "connected": False},
     ],
     "pending_code": None,
-    "settings": {"bitrate_kbps": 20000, "fps": 0, "connect_on_usb": True, "start_with_windows": False},
+    "settings": {"bitrate_kbps": 20000, "fps": 0, "connect_on_usb": True, "start_with_windows": False,
+                 "match_resolution": True},
     "log_path": "C:\\Users\\jocke\\AppData\\Roaming\\Bredvid\\bredvid.log",
 }
 
@@ -88,6 +89,7 @@ def build():
     out = {}
     out["streaming"] = streaming(BASE)
 
+    # Matching is on but didn't work (say, Windows refused the mode).
     mismatch = streaming(BASE)
     mismatch["displays"][2]["height"] = 1440
     mismatch["driver"]["height"] = 1440
@@ -106,8 +108,7 @@ def build():
     nodriver["driver"] = {"found": False, "device_name": "", "width": 0, "height": 0}
     nodriver["last_end"] = {
         "device": "Galaxy Tab S6", "device_id": TAB_ID, "reason": "failed",
-        "error": "no virtual display found; install the Virtual Display Driver and turn on "
-                 "a display in its settings",
+        "error": "no virtual display on this PC; run Bredvid Setup again to install it",
         "started": False, "at": NOW - 5,
     }
     out["nodriver"] = nodriver

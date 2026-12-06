@@ -1,0 +1,17 @@
+# Pinned downloads for build-installer.sh: <name> <sha256> <url>
+# The file name in the cache is the URL's last path segment. Change a version by
+# replacing the whole line (URL and sha256 together); a mismatch fails the build.
+#
+# Virtual Display Driver 26.12.3, x64 driver only (MttVDD.inf, mttvdd.cat, MttVDD.dll),
+# signed through SignPath. sha256 = the digest GitHub lists for the release asset.
+vdd             9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066  https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip
+# NefCon v1.21.1 (nefconw.exe: windowless driver installer, devcon-compatible).
+nefcon          28292f4b1417484db6ad23c47ffc18ea99d3de3bdb3bbbe60c8ed11703a3780a  https://github.com/nefarius/nefcon/releases/download/v1.21.1/nefcon_v1.21.1.zip
+# Android SDK Platform-Tools 37.0.3 for Windows (adb). Google publishes only sha1
+# (7fea85bc18d0480bc81d3603952d666f49496e5a in repository2-1.xml); it matched the
+# download this sha256 was taken from.
+platform-tools  89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d  https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip
+# Inno Setup 6.7.4 (the compiler, run under Wine).
+innosetup       a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c  https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+# Portable Wine 11.23 (Kron4ek build, amd64 + wow64) to run ISCC.exe on Linux.
+wine            9f5cda8a0f5f8ca0e08337fd133952ae49f0eddf9f63a6879ccec47cdfcc294d  https://github.com/Kron4ek/Wine-Builds/releases/download/11.23/wine-11.23-amd64-wow64.tar.xz

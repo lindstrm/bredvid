@@ -47,6 +47,7 @@ fn main() {
     control.set_settings(StreamSettings {
         bitrate_kbps: 4000,
         fps: 15,
+        match_resolution: true,
     });
     thread::spawn(move || server.serve());
 

@@ -43,7 +43,7 @@
     "device": "Galaxy Tab S6",
     "device_id": "3f2b9c1e-7d4a-4e8b-9a6f-0c1d2e3f4a5b",
     "reason": "failed",
-    "error": "no virtual display found; install the Virtual Display Driver and turn on a display in its settings",
+    "error": "no virtual display on this PC; run Bredvid Setup again to install it",
     "started": false,
     "at": 1796522395
   },
@@ -68,7 +68,8 @@
     "bitrate_kbps": 20000,
     "fps": 0,
     "connect_on_usb": true,
-    "start_with_windows": false
+    "start_with_windows": false,
+    "match_resolution": true
   },
   "log_path": "C:\\Users\\jocke\\AppData\\Roaming\\Bredvid\\bredvid.log"
 }
