@@ -26,6 +26,7 @@ use crate::discovery;
 use crate::display;
 use crate::ffmpeg::{Encoder, Ffmpeg, Settings, Source};
 use crate::flv::{FlvReader, Packet};
+use crate::idd;
 use crate::pairing::{self, Decision, Pairing, Request};
 use crate::protocol::{
     self, Challenge, Close, Hello, PROTO_VERSION, PairRequired, Paired, StreamStart, to_hex,
@@ -205,11 +206,32 @@ impl Pipeline {
 
     fn defaults(source: &Source) -> Vec<Self> {
         match source {
-            Source::Desktop { .. } => vec![Pipeline::Native],
+            Source::Desktop { .. } | Source::Driver { .. } => vec![Pipeline::Native],
             Source::Test { .. } => vec![
                 Pipeline::Ffmpeg(Encoder::Nvenc),
                 Pipeline::Ffmpeg(Encoder::X264),
             ],
+        }
+    }
+}
+
+/// Where the native pipeline takes a session's frames from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Capture {
+    /// A VDD display through Desktop Duplication.
+    #[default]
+    Duplication,
+    /// Spike: a monitor of Bredvid's own display driver per session, read
+    /// from the driver's frame ring ([`idd`]); shows DRM video, no VDD.
+    Idd,
+}
+
+impl Capture {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "duplication" => Some(Capture::Duplication),
+            "idd" => Some(Capture::Idd),
+            _ => None,
         }
     }
 }
@@ -237,6 +259,8 @@ pub struct Config {
     /// Make the virtual display the device's size before streaming (the
     /// console host's `--keep-resolution` turns it off); see [`vdd`].
     pub match_resolution: bool,
+    /// Desktop Duplication of a VDD display, or (spike) Bredvid's display driver.
+    pub capture: Capture,
 }
 
 impl Default for Config {
@@ -251,6 +275,7 @@ impl Default for Config {
             ffmpeg: "ffmpeg".into(),
             console: false,
             match_resolution: true,
+            capture: Capture::Duplication,
         }
     }
 }
@@ -921,14 +946,14 @@ fn run_session(
 
     let config = &ctx.config;
     let wanted = ctx.control.settings();
-    let (source, display, display_id) = match pick_source(ctx, hello, wanted.match_resolution, live)
-    {
-        Ok(s) => s,
-        // Disconnected (or taken over) while it was being set up: no ERROR,
-        // so a Disconnect still ends with CLOSE only.
-        Err(_) if live.stop_reason().is_some() => return Ok(()),
-        Err(msg) => return refuse(&mut w, msg),
-    };
+    let (source, display, display_id, monitor) =
+        match pick(ctx, hello, wanted.match_resolution, live) {
+            Ok(s) => s,
+            // Disconnected (or taken over) while it was being set up: no ERROR,
+            // so a Disconnect still ends with CLOSE only.
+            Err(_) if live.stop_reason().is_some() => return Ok(()),
+            Err(msg) => return refuse(&mut w, msg),
+        };
     // Stopped (taken over, disconnected) while the display was switching.
     if live.stop_reason().is_some() {
         return Ok(());
@@ -994,7 +1019,8 @@ fn run_session(
         publish(ctx, live, &info, i == 0);
         let encoder = match pipeline {
             Pipeline::Native => {
-                return run_native(source, display_id, &settings, &mut w, ctx, live, info);
+                let input = (source, display_id, monitor);
+                return run_native(input, &settings, &mut w, ctx, live, info);
             }
             Pipeline::Ffmpeg(encoder) => encoder,
         };
@@ -1030,28 +1056,41 @@ fn publish(ctx: &Ctx, live: &Live, info: &SessionInfo, first: bool) {
     });
 }
 
+/// What to capture: the source, its `display::Output::id`, and with
+/// `--capture idd` the session's driver monitor.
+type Input = (Source, String, Option<idd::Monitor>);
+
 /// Streams with the in-process Windows pipeline (no ffmpeg).
 #[cfg(windows)]
 fn run_native(
-    source: Source,
-    display_id: String,
+    (source, display_id, monitor): Input,
     settings: &Settings,
     w: &mut impl Write,
     ctx: &Arc<Ctx>,
     live: &Arc<Live>,
     info: SessionInfo,
 ) -> BoxResult<()> {
-    use crate::native::{Config, Session, Started};
-    let Source::Desktop {
-        adapter, output, ..
-    } = source
-    else {
-        let msg = if ctx.config.console {
-            "the native encoder captures a display; use --encoder nvenc or x264 with --test"
-        } else {
-            "the native encoder captures a display, not the test pattern"
-        };
-        return refuse(w, msg.into());
+    use crate::native::{Config, Input, Session, Started};
+    let input = match (source, monitor) {
+        (_, Some(monitor)) => Input::Driver(monitor),
+        (
+            Source::Desktop {
+                adapter, output, ..
+            },
+            None,
+        ) => Input::Desktop {
+            adapter,
+            output,
+            display_id,
+        },
+        _ => {
+            let msg = if ctx.config.console {
+                "the native encoder captures a display; use --encoder nvenc or x264 with --test"
+            } else {
+                "the native encoder captures a display, not the test pattern"
+            };
+            return refuse(w, msg.into());
+        }
     };
     let (tx, rx) = mpsc::sync_channel(4);
     let (started_ctx, started_live) = (ctx.clone(), live.clone());
@@ -1063,9 +1102,7 @@ fn run_native(
     });
     let session = Session::start(
         Config {
-            adapter,
-            output,
-            display_id,
+            input,
             fps: settings.fps,
             bitrate_kbps: settings.bitrate_kbps,
         },
@@ -1088,8 +1125,7 @@ fn run_native(
 
 #[cfg(not(windows))]
 fn run_native(
-    _: Source,
-    _: String,
+    _: Input,
     _: &Settings,
     w: &mut impl Write,
     ctx: &Arc<Ctx>,
@@ -1109,6 +1145,42 @@ fn refuse<T>(w: &mut impl Write, msg: String) -> BoxResult<T> {
     protocol::write_msg(w, protocol::ERROR, msg.as_bytes())?;
     w.flush()?;
     Err(msg.into())
+}
+
+/// [`pick_source`], or with `--capture idd` a monitor of Bredvid's display
+/// driver at the device's size, made before STREAM_START so a missing or
+/// failing driver refuses the connection with a reason ([`idd::Monitor`]).
+#[allow(clippy::type_complexity)]
+fn pick(
+    ctx: &Ctx,
+    hello: &Hello,
+    match_resolution: bool,
+    live: &Live,
+) -> Result<(Source, Option<String>, String, Option<idd::Monitor>), String> {
+    if ctx.config.capture != Capture::Idd || ctx.config.test {
+        let (source, display, id) = pick_source(ctx, hello, match_resolution, live)?;
+        return Ok((source, display, id, None));
+    }
+    let deadline = Instant::now() + vdd::BUDGET;
+    // A takeover joins this session before the newcomer starts, so stop
+    // waiting for Windows as soon as the session is told to stop.
+    let cancel = || live.stop_reason().is_some();
+    let monitor = idd::Monitor::create(
+        &hello.device_id,
+        hello.width,
+        hello.height,
+        hello.fps,
+        deadline,
+        &cancel,
+        &|l| ctx.log(l),
+    )?;
+    let (width, height) = monitor.size();
+    Ok((
+        Source::Driver { width, height },
+        Some(idd::DISPLAY_NAME.into()),
+        monitor.display_id(),
+        Some(monitor),
+    ))
 }
 
 /// What to capture, the captured display's device name (`None` for the

@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+# The contract with Bredvid's display driver (pure Rust, no_std); used by idd.rs.
+bredvid-display-proto = { path = "../driver/bredvid-display-proto" }
 getrandom = "0.4"
 hmac = "0.13"
 serde = { version = "1", features = ["derive"] }
@@ -13,6 +15,7 @@ sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -24,10 +27,15 @@ windows = { version = "0.101", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

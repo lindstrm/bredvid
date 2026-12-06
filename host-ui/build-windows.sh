@@ -50,7 +50,7 @@ echo "--- DLL imports"
 DLLS="$("$BIN/llvm-readobj" --coff-imports "$EXE" | sed -n 's/^ *Name: *\(.*\.[dD][lL][lL]\)$/\1/p' | sort -fu)"
 echo "$DLLS"
 # System DLLs and API sets only.
-SYSTEM='^(api-ms-win-.*|advapi32|bcrypt|bcryptprimitives|combase|comctl32|comdlg32|crypt32|dwmapi|gdi32|gdiplus|imm32|iphlpapi|kernel32|mfplat|mf|mfreadwrite|msimg32|ntdll|ole32|oleaut32|propsys|secur32|setupapi|shcore|shell32|shlwapi|user32|userenv|uxtheme|version|winmm|ws2_32|d3d11|dxgi|dxva2|evr|uiautomationcore|wininet|winhttp)\.dll$'
+SYSTEM='^(api-ms-win-.*|advapi32|bcrypt|bcryptprimitives|cfgmgr32|combase|comctl32|comdlg32|crypt32|dwmapi|gdi32|gdiplus|imm32|iphlpapi|kernel32|mfplat|mf|mfreadwrite|msimg32|ntdll|ole32|oleaut32|propsys|secur32|setupapi|shcore|shell32|shlwapi|user32|userenv|uxtheme|version|winmm|ws2_32|d3d11|dxgi|dxva2|evr|uiautomationcore|wininet|winhttp)\.dll$'
 BAD="$(echo "$DLLS" | tr 'A-Z' 'a-z' | grep -Ev "$SYSTEM" || true)"
 if [ -n "$BAD" ]; then
   echo "--- NOT system DLLs:"; echo "$BAD"; exit 1

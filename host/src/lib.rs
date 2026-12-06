@@ -5,6 +5,7 @@ pub mod display;
 pub mod ffmpeg;
 pub mod flv;
 pub mod h264;
+pub mod idd;
 pub mod identity;
 pub mod log;
 pub mod pairing;

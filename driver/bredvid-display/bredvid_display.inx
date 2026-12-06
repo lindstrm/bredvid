@@ -1,0 +1,95 @@
+;/*++
+; bredvid_display.inx - Bredvid Display, UMDF2 IddCx driver INF template.
+; build-package.ps1 stamps it (stampinf) into bredvid_display.inf.
+;
+; Bredvid's copy of Rubylight's rubylight_vdisplay.inx by Ramazan Kara, MIT OR Apache-2.0,
+; itself based on punktfunk's pf_vdisplay.inx by Enrico Buehler (unom), MIT OR Apache-2.0,
+; adapted from MolotovCherry/virtual-display-rs (MIT) and SudoVDA's control-device DACL.
+; The driver registers its control interface GUID in code (WdfDeviceCreateDeviceInterface),
+; so this INF carries no GUID of its own.
+;
+; Identity, distinct from Rubylight, libvirtualdisplay, punktfunk and the Virtual Display
+; Driver (Root\MttVDD), so all of them can coexist:
+;   hardware ID  Root\BredvidDisplay
+;   UMDF service BredvidDisplay
+;   binary       bredvid_display.dll
+;--*/
+[Version]
+PnpLockdown=1
+Signature="$Windows NT$"
+ClassGUID={4D36E968-E325-11CE-BFC1-08002BE10318}
+Class=Display
+ClassVer=2.0
+Provider=%ManufacturerName%
+CatalogFile=bredvid_display.cat
+DriverVer=
+
+[Manufacturer]
+%ManufacturerName%=Standard,NT$ARCH$
+
+[Standard.NT$ARCH$]
+%DeviceName%=BredvidDisplay_Install, Root\BredvidDisplay
+
+[SourceDisksFiles]
+bredvid_display.dll=1
+
+[SourceDisksNames]
+1=%DiskName%
+
+[BredvidDisplay_Install.NT]
+CopyFiles=UMDriverCopy
+
+[BredvidDisplay_Install.NT.hw]
+AddReg=BredvidDisplay_HardwareDeviceSettings
+
+[BredvidDisplay_HardwareDeviceSettings]
+HKR, , "UpperFilters", %REG_MULTI_SZ%, "IndirectKmd"
+; Who may open the control device, which creates and removes displays and hands out frame
+; rings: SYSTEM and administrators (full access), and interactive users (read and write:
+; enough for CreateFile with GENERIC_READ | GENERIC_WRITE and the FILE_ANY_ACCESS IOCTLs),
+; because Bredvid's host runs unelevated as the logged-in user. Rubylight's INF stops at
+; SY and BA because its host is a service. Network logons and other services stay out.
+; Every verb reaches only the caller's own monitors, and none takes a handle value from the
+; caller (Rubylight's that did are removed), so this grant can't aim the driver at handles
+; it holds for someone else.
+HKR, , "Security", , "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+
+[BredvidDisplay_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[BredvidDisplay_Install.NT.Wdf]
+UmdfService=BredvidDisplay, BredvidDisplay_Install
+UmdfServiceOrder=BredvidDisplay
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+; A dedicated WUDFHost: the frame ring's objects (and a duplicating host's handles) live in
+; exactly this process, whose pid the ADD reply reports.
+UmdfHostProcessSharing=ProcessSharingDisabled
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+
+[BredvidDisplay_Install]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%12%\UMDF\bredvid_display.dll
+; "IddCx0102" is the extension's registered identity string, kept by every IddCx release.
+; The real floor is the binary's exported IddMinimumVersionRequired = 10 (IddCx 1.10).
+UmdfExtensions=IddCx0102
+
+[WUDFRD_ServiceInstall]
+DisplayName=%WudfRdDisplayName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\WUDFRd.sys
+
+[DestinationDirs]
+UMDriverCopy=12,UMDF
+
+[UMDriverCopy]
+bredvid_display.dll
+
+[Strings]
+ManufacturerName="Bredvid"
+DiskName="Bredvid Display Installation Disk"
+WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
+DeviceName="Bredvid Display"
+
+REG_MULTI_SZ=0x00010000
