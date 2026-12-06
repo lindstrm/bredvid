@@ -64,7 +64,8 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    sets `HKR,,Security` to `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)`: interactive users get
    read and write, which `CreateFile(GENERIC_READ | GENERIC_WRITE)` and the
    `FILE_ANY_ACCESS` IOCTLs need. Network logons and other services stay out. That is safe
-   only because no verb left takes a handle value from the caller (point 4).
+   only because no verb left takes a handle value from the caller (point 4) and every verb
+   is scoped to the user who sent it (point 7).
 3. **`IOCTL_CREATE_NAMED_RING` (`0xB10`, `CAP_NAMED_RING`).** Rubylight's host creates the
    frame ring's textures, header section and event and duplicates the handles into the
    driver's WUDFHost. A standard user can't: WUDFHost runs as LocalService, so
@@ -74,9 +75,10 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    textures on the adapter the host names (the GPU that renders the monitor, from
    `IOCTL_QUERY_MONITOR`), as named objects `Global\BredvidDisplay-<random nonce>-header`,
    `-event`, `-slot<n>`, each with the security descriptor
-   `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGWGX;;;IU)`: interactive users may open them but not
-   change their DACL or owner (`GX` is what gives the event `SYNCHRONIZE`). WUDFHost runs in
-   session 0, where `Global\` needs no privilege. It initialises the header as a host would
+   `D:P(A;;GA;;;SY)(A;;GRGWGX;;;<SID>)`, where `<SID>` is the user who sent the request
+   (point 7): only SYSTEM and that user may open them, and the user can't change their DACL
+   or owner (`GX` is what gives the event `SYNCHRONIZE`). WUDFHost runs in session 0, where
+   `Global\` needs no privilege. It initialises the header as a host would
    and hands the objects straight to `RingHandles` and `Monitor::set_ring`, so the swap-chain
    worker and the keyed-mutex hand-over are exactly Rubylight's. The reply carries the nonce;
    the host opens the objects by name (`OpenFileMapping`, `OpenEvent`, `ID3D11Device1::OpenSharedResourceByName`).
@@ -104,6 +106,31 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    that lets a monitor return to an earlier size is kept per serial, so per device. The host
    refuses a driver without the capability bit ("older than this Bredvid; run Bredvid Setup
    again"). See [a device's identity](#a-devices-identity-in-windows).
+7. **Every request is scoped to the Windows user who sent it.** Rubylight scopes every verb to
+   the calling process. Because the control device admits every interactive user, Bredvid's
+   driver also reads which user sent each request, from the request itself: it calls
+   `WdfRequestImpersonate`, opens the impersonated thread's token in the callback
+   (`driver/src/caller.rs`) and reads the token's user SID once impersonation has ended. The
+   INF allows it with `UmdfImpersonationLevel=Impersonation`, and the host's `CreateFile`
+   grants it (no `SECURITY_SQOS_PRESENT`); the driver tries identification level too, for a
+   handle that grants only that. Nothing comes from the request's bytes, so a caller can't
+   claim to be someone else. With that SID:
+   - a monitor records the user whose `IOCTL_ADD` made it, and every later verb on it
+     (`QUERY_MONITOR`, `HEARTBEAT`, `CREATE_NAMED_RING`, `REMOVE`, `UPDATE_MODES`, the ring
+     clears, `CLEAR_ALL`) must come from the same process *and* the same user. A request that
+     names a monitor another user added gets `STATUS_ACCESS_DENIED`, a recycled process id
+     included; the same user's other processes still get `STATUS_NOT_FOUND`, as before.
+   - each named ring's objects admit SYSTEM and that user only (point 3). There is no
+     administrators ACE: an elevated host of the same user is covered by the user's ACE, and
+     an administrator can take the frames with privileges whatever the DACL says.
+   - a request whose user can't be read is refused with `STATUS_ACCESS_DENIED` (fail closed),
+     and the driver log says why. Only `IOCTL_GET_INFO`, which tells nothing about anyone,
+     answers without a user. The host turns the refusal into "Bredvid's display driver refused
+     the request: it couldn't confirm which Windows user sent it".
+
+   The heartbeat reap is unchanged: a host that stops sending loses its monitors after 10 s,
+   and all of them when its last handle closes. Nothing on the wire changed, so the protocol
+   version stays 2.
 
 Nothing else in the driver changed. Without the hardware cursor code IddCx never gets hardware
 cursor caps, so Windows draws the pointer into the frames.
@@ -219,12 +246,12 @@ uninstaller runs it.
 
 ## Known gaps
 
-- Any interactive user on the PC may open the control device and the frame-ring objects (the
-  `IU` grant). On the device that only reaches the caller's own monitors, but another
-  logged-on user (fast user switching, RDP) could open this user's ring and read its frames:
-  the names are random but `\BaseNamedObjects` lists them. Narrowing the ring objects to the
-  requesting user (its SID via `WdfRequestImpersonate`) was meant to come before the driver is
-  the default; it is still open, and it is the next driver change.
+- Any interactive user may still open the control device and add displays of their own (the
+  INF's `IU` grant), but no longer reach another user's displays or frame rings (point 7).
+  An IddCx display belongs to the console, though, so after a fast user switch a display the
+  first user's host still keeps alive should show whoever is now at the console, and that
+  host would stream it to its tablet (expected from how IddCx works, not tested). Stopping
+  the frames while the owner's session is not the console session is not done yet.
 - The monitor is always called "Bredvid" (one EDID name for every device).
 - If Windows shows the display at another size than the driver offered, the session ends after
   3 s with a message instead of following the new size; HDR on the display ends it too.

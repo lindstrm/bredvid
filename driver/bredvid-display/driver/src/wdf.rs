@@ -5,7 +5,10 @@
 //!
 //! From punktfunk's pf-umdf-util `wdf.rs` by Enrico Bühler (unom), MIT OR Apache-2.0.
 
-use wdk_sys::{NTSTATUS, WDFFILEOBJECT, WDFMEMORY, WDFREQUEST, call_unsafe_wdf_function_binding};
+use wdk_sys::{
+    NTSTATUS, PFN_WDF_REQUEST_IMPERSONATE, PVOID, SECURITY_IMPERSONATION_LEVEL, WDFFILEOBJECT,
+    WDFMEMORY, WDFREQUEST, call_unsafe_wdf_function_binding,
+};
 
 use crate::{STATUS_BUFFER_TOO_SMALL, STATUS_SUCCESS};
 
@@ -29,6 +32,33 @@ impl Request {
     pub fn file_object(&self) -> WDFFILEOBJECT {
         // SAFETY: `self.0` is the live callback request per `Request::new`'s contract.
         unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetFileObject, self.0) }
+    }
+
+    /// Bredvid: have the framework impersonate the client at `level` and call `callback` with
+    /// `context` meanwhile (`WdfRequestImpersonate`, UMDF only). The INF's
+    /// `UmdfImpersonationLevel` caps `level`, and the client's handle may allow less. The
+    /// callback runs on this thread and has returned, with impersonation reverted, when this
+    /// does; it may call no framework method.
+    ///
+    /// # Safety
+    /// `context` must be what `callback` expects, valid until this returns.
+    pub unsafe fn impersonate(
+        &self,
+        level: SECURITY_IMPERSONATION_LEVEL,
+        callback: PFN_WDF_REQUEST_IMPERSONATE,
+        context: PVOID,
+    ) -> NTSTATUS {
+        // SAFETY: `self.0` is the live, not yet completed callback request; the caller vouches
+        // for `context` matching `callback`.
+        unsafe {
+            call_unsafe_wdf_function_binding!(
+                WdfRequestImpersonate,
+                self.0,
+                level,
+                callback,
+                context
+            )
+        }
     }
 
     /// Complete with `status`; the framework owns the request afterwards.

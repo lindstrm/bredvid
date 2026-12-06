@@ -34,6 +34,7 @@ impl Registry {
     fn insert(
         &mut self,
         owner: u32,
+        sid: &str,
         session_id: u64,
         preferred_id: u32,
         exact: bool,
@@ -43,14 +44,14 @@ impl Registry {
         let live: Vec<(u32, bool)> = self
             .monitors
             .iter()
-            .map(|m| (m.id, m.owner == owner))
+            .map(|m| (m.id, m.is_callers(owner, sid)))
             .collect();
         let id = modes::choose_id(&live, preferred_id, exact)?;
         let serial = bredvid_display_proto::edid::session_serial(session_id);
         if let Some((_, prev)) = self.mode_history.iter().find(|(s, _)| *s == serial) {
             modes::union_history(&mut modes, prev, requested_mhz);
         }
-        let monitor = Arc::new(Monitor::pending(owner, id, session_id, modes));
+        let monitor = Arc::new(Monitor::pending(owner, sid.into(), id, session_id, modes));
         self.monitors.push(monitor.clone());
         Ok(monitor)
     }
@@ -119,16 +120,26 @@ pub fn remove_entry(target: &Arc<Monitor>) -> Option<Arc<Monitor>> {
 
 /// Register `owner`'s pending monitor for `session_id` under the id [`modes::choose_id`]
 /// picks, with the client's history unioned into `modes` at no rate above `requested_mhz`.
-/// Choosing and inserting share one guard, so two concurrent ADDs never take the same id.
+/// `sid` is the user `owner` runs as. Choosing and inserting share one guard, so two
+/// concurrent ADDs never take the same id.
 pub fn insert(
     owner: u32,
+    sid: &str,
     session_id: u64,
     preferred_id: u32,
     exact: bool,
     requested_mhz: u32,
     modes: Vec<Mode>,
 ) -> Result<Arc<Monitor>, IdError> {
-    registry().insert(owner, session_id, preferred_id, exact, requested_mhz, modes)
+    registry().insert(
+        owner,
+        sid,
+        session_id,
+        preferred_id,
+        exact,
+        requested_mhz,
+        modes,
+    )
 }
 
 #[cfg(test)]

@@ -9,6 +9,13 @@
 //! Every verb is scoped to the calling process, as in punktfunk's protocol v8: a monitor
 //! answers only the process whose [`IOCTL_ADD`] created it, and departs when that process
 //! closes its last handle to the device or sends nothing for the watchdog window.
+//!
+//! Bredvid: every verb but [`IOCTL_GET_INFO`] is also scoped to the Windows user the request
+//! came from, which the driver reads from the request's own security context (client
+//! impersonation), not from its bytes. A request whose user can't be read is refused with
+//! `STATUS_ACCESS_DENIED`, and so is one that names a monitor another user added; a monitor
+//! of the same user added by another process is still `STATUS_NOT_FOUND`. A named ring's
+//! objects admit only that user ([`ring_object_sddl`]). Nothing on the wire changed for it.
 
 use crate::modes;
 #[cfg(test)]
@@ -18,8 +25,8 @@ mod frame_ring;
 mod named_ring;
 pub use frame_ring::ClearFrameRingRequest;
 pub use named_ring::{
-    CreateNamedRingReply, CreateNamedRingRequest, RING_OBJECT_PREFIX, RING_OBJECT_SDDL, RingObject,
-    ring_object_name,
+    CreateNamedRingReply, CreateNamedRingRequest, RING_OBJECT_PREFIX, RingObject, is_sid_string,
+    ring_object_name, ring_object_sddl,
 };
 
 /// `FILE_DEVICE_UNKNOWN`.
@@ -27,7 +34,8 @@ pub const DEVICE_TYPE: u32 = 0x22;
 
 /// `CTL_CODE(FILE_DEVICE_UNKNOWN, function, METHOD_BUFFERED, FILE_ANY_ACCESS)`. The device's
 /// DACL (the INF's `Security`) limits who may open it to SYSTEM, administrators and
-/// interactive users: Bredvid's host runs as the logged-in user.
+/// interactive users: Bredvid's host runs as the logged-in user. What each of them reaches
+/// through it is scoped to their own process and user (see the module docs).
 #[must_use]
 pub const fn ctl_code(function: u32) -> u32 {
     (DEVICE_TYPE << 16) | (function << 2)
@@ -118,6 +126,9 @@ pub mod status {
     pub const WIN32_TIMEOUT: u32 = 121;
     /// `ERROR_NOT_SUPPORTED`: the driver lacks the verb.
     pub const WIN32_NOT_SUPPORTED: u32 = 50;
+    /// `ERROR_ACCESS_DENIED` (Bredvid): the driver couldn't read which user sent the request,
+    /// or the monitor it names belongs to another user.
+    pub const WIN32_ACCESS_DENIED: u32 = 5;
 }
 
 /// Why bytes are not a request.

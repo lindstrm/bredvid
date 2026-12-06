@@ -1,7 +1,9 @@
 //! Virtual monitors: the [`Monitor`] type and the control-plane verbs on it (create and
 //! arrive, in-place mode update, remove, clear, the owner reap, the frame ring), plus the mode
 //! structs the DDIs fill from. Every verb takes the calling process as `owner` and reaches
-//! only the monitors that process added.
+//! only the monitors that process added. Bredvid: it also takes the calling user's string SID
+//! as `sid` (`crate::caller`, read from the request's security context), and a monitor
+//! answers only when both match, so a recycled process id gets nothing of another user's.
 //!
 //! From punktfunk's pf-vdisplay `monitor.rs` by Enrico Bühler (unom), MIT OR Apache-2.0,
 //! with the encode session replaced by the frame ring.
@@ -59,6 +61,9 @@ pub struct Stats {
 pub struct Monitor {
     /// The process whose ADD created this monitor; every later verb must come from it.
     pub owner: u32,
+    /// Bredvid: the user (string SID) that ADD came from; every later verb must come from
+    /// that user too, and the monitor's frame rings admit only that user.
+    pub owner_sid: String,
     /// The connector index (and slot in `1..=MAX_MONITOR_ID`).
     pub id: u32,
     /// The owner's key.
@@ -107,9 +112,16 @@ fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
 }
 
 impl Monitor {
-    pub(crate) fn pending(owner: u32, id: u32, session_id: u64, modes: Vec<Mode>) -> Self {
+    pub(crate) fn pending(
+        owner: u32,
+        owner_sid: String,
+        id: u32,
+        session_id: u64,
+        modes: Vec<Mode>,
+    ) -> Self {
         Self {
             owner,
+            owner_sid,
             id,
             session_id,
             serial: edid::session_serial(session_id),
@@ -140,6 +152,11 @@ impl Monitor {
             return None;
         }
         Some(DdiGuard(self))
+    }
+
+    /// Bredvid: whether this is the monitor of process `owner` running as user `sid`.
+    pub fn is_callers(&self, owner: u32, sid: &str) -> bool {
+        self.owner == owner && self.owner_sid == sid
     }
 
     pub fn set_render_luid(&self, luid: windows::Win32::Foundation::LUID) {
@@ -449,16 +466,20 @@ pub fn target_mode2(width: u32, height: u32, refresh_mhz: u32) -> iddcx::IDDCX_T
 /// The entry is registered pending before `IddCxMonitorCreate`, so the mode DDIs the create
 /// re-enters find it by id. A create failure reclaims the id; an arrival failure also deletes
 /// the created object, since only an arrived monitor may depart.
-pub fn create_monitor(owner: u32, req: &AddRequest) -> Result<(u32, u32, u32, i32), NTSTATUS> {
+pub fn create_monitor(
+    owner: u32,
+    sid: &str,
+    req: &AddRequest,
+) -> Result<(u32, u32, u32, i32), NTSTATUS> {
     // No adapter yet: busy, so the host retries instead of reporting the display missing.
     let adapter = crate::adapter::adapter().ok_or(crate::STATUS_DEVICE_BUSY)?;
     // One identity per owner and session: a re-ADD departs the stale monitor first.
-    if registry::find(|m| m.owner == owner && m.session_id == req.session_id).is_some() {
+    if registry::find(|m| m.is_callers(owner, sid) && m.session_id == req.session_id).is_some() {
         dbglog!(
             "[bvdd] create_monitor: owner {owner} session {:#x} already live; departing the stale monitor",
             req.session_id
         );
-        remove_monitor(owner, req.session_id);
+        remove_monitor(owner, sid, req.session_id);
     }
     let requested = Mode {
         width: req.width,
@@ -467,6 +488,7 @@ pub fn create_monitor(owner: u32, req: &AddRequest) -> Result<(u32, u32, u32, i3
     };
     let monitor = registry::insert(
         owner,
+        sid,
         req.session_id,
         req.preferred_monitor_id,
         req.flags & control::ADD_FLAG_EXACT_ID != 0,
@@ -580,13 +602,14 @@ pub fn create_monitor(owner: u32, req: &AddRequest) -> Result<(u32, u32, u32, i3
 /// it re-enters the mode callbacks.
 pub fn update_monitor_modes(
     owner: u32,
+    sid: &str,
     session_id: u64,
     width: u32,
     height: u32,
     refresh_mhz: u32,
 ) -> NTSTATUS {
-    let Some(m) = registry::find(|m| m.owner == owner && m.session_id == session_id) else {
-        return crate::STATUS_NOT_FOUND;
+    let Some(m) = registry::find(|m| m.is_callers(owner, sid) && m.session_id == session_id) else {
+        return refused(sid, session_id);
     };
     let Some(object) = m.object().filter(|_| m.arrived()) else {
         return crate::STATUS_NOT_FOUND;
@@ -636,16 +659,16 @@ pub fn update_monitor_modes(
 }
 
 /// `IOCTL_REMOVE`. True if a monitor was removed.
-pub fn remove_monitor(owner: u32, session_id: u64) -> bool {
-    let removed = registry::remove(|m| m.owner == owner && m.session_id == session_id);
+pub fn remove_monitor(owner: u32, sid: &str, session_id: u64) -> bool {
+    let removed = registry::remove(|m| m.is_callers(owner, sid) && m.session_id == session_id);
     let any = !removed.is_empty();
     depart(removed);
     any
 }
 
 /// `IOCTL_CLEAR_ALL`: only the caller's own monitors.
-pub fn clear_all(owner: u32) {
-    depart(registry::remove(|m| m.owner == owner));
+pub fn clear_all(owner: u32, sid: &str) {
+    depart(registry::remove(|m| m.is_callers(owner, sid)));
 }
 
 /// Device removal: release every monitor's worker and ring without departing them; the
@@ -671,21 +694,34 @@ fn remove_entry(target: &Arc<Monitor>) {
     }
 }
 
-/// `owner`'s live monitor for `session_id`.
-pub fn find_session(owner: u32, session_id: u64) -> Option<Arc<Monitor>> {
-    registry::find(|m| m.owner == owner && m.session_id == session_id && m.arrived())
+/// `owner`'s live monitor for `session_id`, if `owner` runs as `sid`, the user that added it.
+pub fn find_session(owner: u32, sid: &str, session_id: u64) -> Option<Arc<Monitor>> {
+    registry::find(|m| m.is_callers(owner, sid) && m.session_id == session_id && m.arrived())
 }
 
 /// Whether `owner` still has `session_id`, for the lease heartbeat.
-pub fn alive(owner: u32, session_id: u64) -> bool {
-    find_session(owner, session_id).is_some()
+pub fn alive(owner: u32, sid: &str, session_id: u64) -> bool {
+    find_session(owner, sid, session_id).is_some()
+}
+
+/// Bredvid: the status for a verb from user `sid` that found no monitor of its own for
+/// `session_id`. `STATUS_ACCESS_DENIED` when a monitor of that session belongs to another user
+/// (whichever process id asks: a recycled one included), so the refusal says so;
+/// `STATUS_NOT_FOUND` otherwise, as before (gone, or the same user's other process).
+pub fn refused(sid: &str, session_id: u64) -> NTSTATUS {
+    if registry::find(|m| m.session_id == session_id && m.owner_sid != sid).is_some() {
+        dbglog!("[bvdd] session {session_id:#x} belongs to another user; refused");
+        crate::STATUS_ACCESS_DENIED
+    } else {
+        crate::STATUS_NOT_FOUND
+    }
 }
 
 /// Drop `owner`'s ring for `session_id` and wait until the swap-chain worker has drained
 /// GPU reads and released it.
-pub fn clear_frame_ring(owner: u32, session_id: u64) -> NTSTATUS {
-    let Some(monitor) = find_session(owner, session_id) else {
-        return crate::STATUS_NOT_FOUND;
+pub fn clear_frame_ring(owner: u32, sid: &str, session_id: u64) -> NTSTATUS {
+    let Some(monitor) = find_session(owner, sid, session_id) else {
+        return refused(sid, session_id);
     };
     let Some((ring, seq)) = monitor.take_ring_with_seq() else {
         return crate::STATUS_NOT_FOUND;
@@ -701,9 +737,14 @@ pub fn clear_frame_ring(owner: u32, session_id: u64) -> NTSTATUS {
 
 /// Drop `owner`'s ring for `session_id` if it is still the ring of `generation`, and wait
 /// until the swap-chain worker has drained GPU reads and released it.
-pub fn clear_frame_ring_generation(owner: u32, session_id: u64, generation: u32) -> NTSTATUS {
-    let Some(monitor) = find_session(owner, session_id) else {
-        return crate::STATUS_NOT_FOUND;
+pub fn clear_frame_ring_generation(
+    owner: u32,
+    sid: &str,
+    session_id: u64,
+    generation: u32,
+) -> NTSTATUS {
+    let Some(monitor) = find_session(owner, sid, session_id) else {
+        return refused(sid, session_id);
     };
     let Some((ring, seq)) = monitor.take_ring_generation_with_seq(generation) else {
         return crate::STATUS_NOT_FOUND;

@@ -5,18 +5,20 @@
 //! WUDFHost (LocalService) the way Rubylight's service-hosted host does for its
 //! `IOCTL_SET_FRAME_RING` (which Bredvid's copy dropped). Instead the driver creates the ring
 //! here: a header section, an event and keyed-mutex textures on the adapter the host names
-//! (the one rendering the monitor), each a named object in the global namespace (`Global\` needs no privilege in
-//! session 0, where WUDFHost runs) with the security descriptor `RING_OBJECT_SDDL`, which
-//! admits interactive users. The host opens them by the names `ring_object_name` derives
+//! (the one rendering the monitor), each a named object in the global namespace (`Global\`
+//! needs no privilege in session 0, where WUDFHost runs) with the security descriptor
+//! `ring_object_sddl` builds for the requesting user's SID (`crate::caller`), so only SYSTEM
+//! and that user can open them. The host opens them by the names `ring_object_name` derives
 //! from the random nonce in the reply. Every handle is owned from the moment it exists, so
 //! a step that fails closes what came before it, and the finished ring is a `RingHandles`.
 
 use bredvid_display_proto::control::{
-    CreateNamedRingRequest, RING_OBJECT_SDDL, RingObject, ring_object_name,
+    CreateNamedRingRequest, RingObject, ring_object_name, ring_object_sddl,
 };
 use bredvid_display_proto::ring;
 use windows::Win32::Foundation::{
-    E_FAIL, ERROR_ALREADY_EXISTS, GetLastError, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+    E_FAIL, E_INVALIDARG, ERROR_ALREADY_EXISTS, GetLastError, HLOCAL, INVALID_HANDLE_VALUE,
+    LocalFree,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
@@ -40,17 +42,19 @@ use windows::core::{Error, HSTRING, Interface, Result};
 use crate::frame_ring::RingHandles;
 use crate::worker::{OwnedHandle, OwnedView};
 
-/// [`RING_OBJECT_SDDL`] as a security descriptor, freed on drop.
+/// [`ring_object_sddl`] for one user as a security descriptor, freed on drop.
 struct Descriptor(PSECURITY_DESCRIPTOR);
 
 impl Descriptor {
-    fn new() -> Result<Self> {
+    /// `sid` is the requesting user's string SID; anything else is `E_INVALIDARG`.
+    fn new(sid: &str) -> Result<Self> {
+        let sddl = ring_object_sddl(sid).ok_or_else(|| Error::from(E_INVALIDARG))?;
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // SAFETY: the SDDL is a NUL-terminated wide string alive for the call and `sd` is a
         // live out-parameter; the descriptor is LocalAlloc'd and freed in `drop`.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &HSTRING::from(RING_OBJECT_SDDL),
+                &HSTRING::from(sddl.as_str()),
                 SDDL_REVISION_1,
                 &mut sd,
                 None,
@@ -87,17 +91,18 @@ fn fresh() -> Result<()> {
     Ok(())
 }
 
-/// Create the ring `req` describes on `device` (which must be on `req`'s adapter) and return
-/// the nonce its names derive from with the ring itself. On error nothing created here stays
-/// open.
+/// Create the ring `req` describes on `device` (which must be on `req`'s adapter), open to
+/// SYSTEM and the user whose string SID is `sid` only, and return the nonce its names derive
+/// from with the ring itself. On error nothing created here stays open.
 pub fn create(
     req: &CreateNamedRingRequest,
     device: &ID3D11Device,
+    sid: &str,
 ) -> Result<([u8; 16], RingHandles)> {
+    let descriptor = Descriptor::new(sid)?;
     let mut nonce = [0u8; 16];
     // SAFETY: fills the live local buffer from the system RNG.
     unsafe { BCryptGenRandom(None, &mut nonce, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok()?;
-    let descriptor = Descriptor::new()?;
     let sa = descriptor.attributes();
     let name = |object| HSTRING::from(ring_object_name(&nonce, object).as_str());
 

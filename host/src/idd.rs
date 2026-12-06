@@ -206,8 +206,8 @@ mod win {
         CM_Get_Device_Interface_ListW, CR_SUCCESS,
     };
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_BUSY, ERROR_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID,
-        WIN32_ERROR,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_BUSY, ERROR_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
+        HANDLE, LUID, WIN32_ERROR,
     };
     use windows::Win32::Graphics::Direct3D11::{ID3D11Device1, ID3D11Texture2D};
     use windows::Win32::Graphics::Dxgi::{
@@ -231,6 +231,9 @@ mod win {
     /// [`Monitor::create`]'s error when the session stopped meanwhile; the
     /// server ends such a session without sending it.
     const STOPPED: &str = "the session stopped while its Bredvid display was being set up";
+    /// The driver's `ERROR_ACCESS_DENIED`: it reads which Windows user sent each request and
+    /// answers only that user's displays, refusing when it can't tell.
+    const REFUSED: &str = "Bredvid's display driver refused the request: it couldn't confirm which Windows user sent it";
 
     fn luid_u64(l: LUID) -> u64 {
         (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart)
@@ -311,6 +314,9 @@ mod win {
         ) -> Result<Self, String> {
             check_size(width, height, fps)?;
             let path = interface_path()?;
+            // No SECURITY_SQOS_PRESENT: the default lets the driver impersonate this user,
+            // which it does only to read who is asking (its displays and frame rings are
+            // this user's alone). A lower level would make it refuse every request.
             let device = unsafe {
                 CreateFileW(
                     &HSTRING::from(path.as_str()),
@@ -353,6 +359,7 @@ mod win {
                     Err(e) if is(&e, ERROR_BUSY) && Instant::now() < deadline && !cancel() => {
                         thread::sleep(Duration::from_millis(100))
                     }
+                    Err(e) if is(&e, ERROR_ACCESS_DENIED) => return Err(REFUSED.into()),
                     Err(e) => {
                         return Err(format!("the display driver didn't add a display ({e})"));
                     }
@@ -457,6 +464,8 @@ mod win {
         fn gone_or(&self, e: windows::core::Error) -> String {
             if is(&e, ERROR_NOT_FOUND) {
                 "the Bredvid display went away (the driver restarted?); connect again".into()
+            } else if is(&e, ERROR_ACCESS_DENIED) {
+                REFUSED.into()
             } else {
                 format!("the display driver stopped answering ({e})")
             }
@@ -478,7 +487,13 @@ mod win {
             };
             let mut out = [0u8; CreateNamedRingReply::SIZE];
             self.ioctl(control::IOCTL_CREATE_NAMED_RING, &req.encode(), &mut out)
-                .map_err(|e| format!("the display driver couldn't make a frame ring ({e})"))?;
+                .map_err(|e| {
+                    if is(&e, ERROR_ACCESS_DENIED) {
+                        REFUSED.into()
+                    } else {
+                        format!("the display driver couldn't make a frame ring ({e})")
+                    }
+                })?;
             let reply = CreateNamedRingReply::decode(&out)
                 .map_err(|e| format!("the display driver answered oddly ({e})"))?;
             Ok((req, reply.nonce))

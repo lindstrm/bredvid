@@ -4,10 +4,12 @@ use super::*;
 use std::sync::Barrier;
 use std::thread;
 
+const USER: &str = "S-1-5-21-1004336348-1177238915-682003330-1001";
+
 #[test]
 fn dekker_ddi_guard_and_teardown_never_overlap() {
     for _ in 0..200 {
-        let monitor = Arc::new(Monitor::pending(1, 1, 100, Vec::new()));
+        let monitor = Arc::new(Monitor::pending(1, USER.into(), 1, 100, Vec::new()));
         let in_ddi = Arc::new(AtomicU32::new(0));
         let departed = Arc::new(AtomicBool::new(false));
         let start = Arc::new(Barrier::new(3));
@@ -49,7 +51,7 @@ fn dekker_ddi_guard_and_teardown_never_overlap() {
 
 #[test]
 fn swap_chain_processor_reports_not_running_before_run() {
-    let monitor = Monitor::pending(1, 1, 101, Vec::new());
+    let monitor = Monitor::pending(1, USER.into(), 1, 101, Vec::new());
     let proc = SwapChainProcessor::new();
     assert!(!proc.is_running());
     *lock(&monitor.swap) = Some(proc);
@@ -70,9 +72,18 @@ fn ring_handoff_reports_settled_and_timeout() {
 
 #[test]
 fn clear_frame_ring_returns_not_found_for_missing_session() {
-    assert_eq!(clear_frame_ring(999, 12345), crate::STATUS_NOT_FOUND);
+    assert_eq!(clear_frame_ring(999, USER, 12345), crate::STATUS_NOT_FOUND);
     assert_eq!(
-        clear_frame_ring_generation(999, 12345, 1),
+        clear_frame_ring_generation(999, USER, 12345, 1),
         crate::STATUS_NOT_FOUND
     );
+}
+
+#[test]
+fn a_monitor_is_its_process_and_users_only() {
+    let monitor = Monitor::pending(7, USER.into(), 1, 102, Vec::new());
+    assert!(monitor.is_callers(7, USER));
+    // Another user, even under the same (recycled) process id, and another process.
+    assert!(!monitor.is_callers(7, "S-1-5-21-1004336348-1177238915-682003330-1002"));
+    assert!(!monitor.is_callers(8, USER));
 }
