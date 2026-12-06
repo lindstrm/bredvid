@@ -1,18 +1,66 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Bredvid</string>
-    <string name="host_hint">PC address (127.0.0.1 over USB)</string>
+    <string name="wordmark">bredvid</string>
+
+    <!-- The corner: what this device tells the PC about itself (name, size, refresh rate). -->
+    <string name="this_device">This %1$s</string>
+    <string name="kind_tablet">tablet</string>
+    <string name="kind_phone">phone</string>
+    <string name="me_size">· %1$s · %2$s Hz</string>
+    <string name="size">%1$s×%2$s</string>
+    <string name="joined">%1$s · %2$s</string>
+
+    <!-- Nothing found yet -->
+    <string name="say_looking">Looking for your PC…</string>
+    <string name="line_looking">It connects by itself as soon as one answers.</string>
+    <string name="hint_cable">With a cable</string>
+    <string name="hint_cable_do">Plug it in</string>
+    <string name="hint_wifi">Over Wi-Fi</string>
+    <string name="hint_wifi_do">Start Bredvid on the PC, on this network</string>
+    <string name="host_hint">Or type the PC\'s address</string>
     <string name="connect">Connect</string>
-    <string name="pcs_searching">Looking for PCs on this network…</string>
+
+    <!-- The PC list -->
+    <string name="say_one_pc">1 PC on this network.</string>
+    <string name="say_pcs">%1$s PCs on this network.</string>
+    <string name="line_pick">Pick the one this %1$s should sit beside.</string>
     <string name="pcs_found">PCs on this network</string>
-    <string name="pc_entry">%1$s  ·  %2$s</string>
-    <string name="pc_entry_paired">%1$s  ·  %2$s  ·  paired</string>
-    <string name="pair_title">Pair with %1$s</string>
-    <string name="pair_message">Enter the code shown on the PC</string>
-    <string name="pair_code_hint">6-digit code</string>
+    <string name="pc_paired">paired</string>
+    <string name="pc_unpaired">asks for a code once</string>
+
+    <!-- Connecting -->
+    <string name="say_connecting">Connecting to %1$s…</string>
+    <string name="cancel">Cancel</string>
+    <string name="fact_pc">PC</string>
+    <string name="fact_link">Link</string>
+    <string name="fact_asking">Asking for</string>
+    <string name="asking_for">%1$s at %2$s Hz</string>
+    <string name="link_usb_cable">USB cable</string>
+    <string name="link_wifi">Wi-Fi</string>
+
+    <!-- The picture, and the overlay after a tap -->
+    <string name="picture_description">The PC\'s picture. Tap for details.</string>
+    <string name="link_usb">USB</string>
+    <string name="disconnect">Disconnect</string>
+
+    <!-- The code -->
+    <string name="say_code">Type the code %1$s is showing.</string>
+    <string name="code_description">Pairing code</string>
+    <string name="key_delete">Delete</string>
     <string name="pair_wrong_code">That code was wrong. Check the code on the PC and try again.</string>
     <string name="pair_expired">That code expired. Enter the new code shown on the PC.</string>
     <string name="pair_busy">Another device is pairing with this PC. Try again in a couple of minutes.</string>
-    <string name="closed_by_pc">Disconnected from the PC</string>
     <string name="pair_locked">Too many wrong codes. Try again once the code on the PC has expired (within two minutes).</string>
+
+    <!-- The stream dropped -->
+    <string name="line_looking_again">Looking for %1$s again…</string>
+    <string name="fact_was_on">Was on</string>
+    <string name="fact_trying">Trying</string>
+    <string name="trying">USB, then Wi-Fi, for %1$s seconds</string>
+    <string name="disconnected">Disconnected</string>
+
+    <!-- Ended on the PC -->
+    <string name="closed_by_pc">Disconnected from the PC.</string>
+    <string name="line_closed">It was ended on %1$s, so this %2$s won\'t reconnect by itself.</string>
 </resources>

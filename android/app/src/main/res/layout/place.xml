@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One of the code's six places. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Text.Code"
+    android:layout_width="@dimen/place_width"
+    android:layout_height="@dimen/place_height" />

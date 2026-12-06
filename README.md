@@ -84,17 +84,25 @@ cd android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-- **USB:** turn on USB debugging on the tablet and have adb on the PC (`winget install Google.PlatformTools`). With the host running, plugging the tablet in opens Bredvid and connects over the cable on its own; the first time, allow USB debugging for the PC on the tablet's screen. If the tablet was streaming over Wi-Fi, it switches to USB. (By hand: `adb reverse tcp:7373 tcp:7373`, then connect to `127.0.0.1`.)
-- **Wi-Fi:** with the host running on a PC in the same network, the app lists that PC and connects to it on launch if it's the only one. You can also type the PC's IP address. The first time, the PC asks for pairing (see below).
+- **USB:** turn on USB debugging on the tablet and have adb on the PC (`winget install Google.PlatformTools`). With the host running, plugging the tablet in opens Bredvid and connects over the cable on its own; the first time, allow USB debugging for the PC on the tablet's screen. If the tablet was streaming over Wi-Fi, it switches to USB. (By hand: `adb reverse tcp:7373 tcp:7373`, then type `127.0.0.1` into the app's address field.)
+- **Wi-Fi:** with the host running on a PC in the same network, the app finds that PC and connects to it on launch if it's the only one. The first time, the PC asks for pairing (see below).
 
-Tap the picture to show fps, bitrate and decode time. The host only sends frames when the screen changes, so fps drops when nothing moves. Back disconnects.
+What the app shows:
+
+- **Start screen:** "Looking for your PC…" until a PC answers. If it can't connect by itself (more than one PC, or after you went back), it lists the PCs, each marked "paired" or "asks for a code once": tap the one to use. Under the list is a field for typing the PC's address (`host` or `host:port`). The corner shows what the tablet tells the PC about itself: its name, size and refresh rate.
+- **Connecting:** "Connecting to" the PC's name, with its address, the link (USB cable or Wi-Fi) and the size being asked for. **Cancel** goes back to the list.
+- **The picture:** full screen, with nothing of the app over it. Tap it to show the PC's name, the link, the picture's size, fps, bitrate and decode time, and a **Disconnect** button; tap again to hide them. The host only sends frames when the screen changes, so fps drops when nothing moves. Back disconnects too.
+- **When the stream drops** (the cable is pulled, Wi-Fi is lost), the app says why and looks for the PC again for 8 seconds, over USB first, then Wi-Fi. If nothing connects, the list comes back under that sentence.
+- **When the stream is ended on the PC,** the app says so and doesn't reconnect by itself. An error from the PC is shown in the PC's own words, above the list.
+
+The app's font is [Mona Sans](https://github.com/github/mona-sans) (SIL Open Font License 1.1; the license is in the APK as `assets/MonaSans-OFL.txt`, next to `MonaSans-SOURCE.txt`, which says where the font file came from).
 
 ## Pairing
 
 The PC only streams to devices it has paired with, so nobody else on the network can watch your screen.
 
 - **USB pairs by itself.** The first time the tablet connects over the cable, the PC gives it a key. From then on it can connect over Wi-Fi too, with no code.
-- **Over Wi-Fi, the first time,** the tablet asks for a code and the host prints one, for example `Galaxy Tab S6 wants to pair: enter 482913 on it (valid for 2 minutes)`. Type it on the tablet. Only one code is valid at a time, and after 5 wrong tries the PC refuses every code until that one expires.
+- **Over Wi-Fi, the first time,** the tablet asks for a code and the host prints one, for example `Galaxy Tab S6 wants to pair: enter 482913 on it (valid for 2 minutes)`. Type it on the tablet, on the app's own keys (digits from a keyboard work too). The sixth digit sends the code; there's no OK to press. **Cancel** or Back returns to the list. Only one code is valid at a time, and after 5 wrong tries the PC refuses every code until that one expires: the tablet says so and its digit keys stop working, so cancel and connect again once the code has expired.
 - **Unpair:** in the tray app, forget the device in its window. With the console host: close it, delete `pairing.json`, and start it again; that unpairs every device. The file is in `%APPDATA%\Bredvid\` on Windows and `~/.config/bredvid/` on Linux; the host prints its path when it starts.
 
 Pairing decides who may connect; it doesn't encrypt the video. Use Bredvid on networks you trust.

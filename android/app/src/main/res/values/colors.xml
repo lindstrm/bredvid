@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PC window's dark colours (host-ui/frontend/style.css) as sRGB. Mint is the
+     mark's colour (host-ui/tools/gen_icons.py) and means one thing only: a device
+     is showing this picture. -->
+<resources>
+    <color name="window">#14171C</color>
+    <color name="ink">#F0F2F4</color>
+    <color name="muted">#9DA2A9</color>
+    <color name="faint">#70757C</color>
+    <color name="line">#2C3136</color>
+    <color name="warn">#FABB41</color>
+    <color name="overlay">#0A0E12</color>
+    <color name="mint">#3DF5B8</color>
+</resources>

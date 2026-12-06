@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mock's default sizes (its :root): a screen at least 520dp on its short side, the Tab S6.
+     The other set is in values/dimens.xml. The app is always landscape, so the short side is the height. -->
+<resources>
+    <bool name="tall_sizes">true</bool>
+
+    <!-- The outline: inset from the screen's edges, then padding inside its 2dp border. -->
+    <dimen name="edge">14dp</dimen>
+    <dimen name="pad_top">42dp</dimen>
+    <dimen name="pad_side">54dp</dimen>
+    <dimen name="pad_bottom">46dp</dimen>
+    <dimen name="gap">72dp</dimen>
+
+    <!-- The sentence, and its smaller size for a long one (0.72). -->
+    <dimen name="h1">40sp</dimen>
+    <dimen name="h1_line">44.8sp</dimen>
+    <dimen name="h1_long">28.8sp</dimen>
+    <dimen name="h1_long_line">34.56sp</dimen>
+
+    <dimen name="text">16sp</dimen>
+    <dimen name="text_line">23.2sp</dimen>
+    <dimen name="line_top">14dp</dimen>
+    <dimen name="line_max">480dp</dimen>
+    <dimen name="acts_top">24dp</dimen>
+
+    <dimen name="row">68dp</dimen>
+    <dimen name="btn">48dp</dimen>
+
+    <!-- The code: six places, 1.25 times the sentence's size. -->
+    <dimen name="code">50sp</dimen>
+    <dimen name="code_top">55dp</dimen>
+    <dimen name="place_width">43dp</dimen>
+    <dimen name="place_height">65dp</dimen>
+    <dimen name="place_gap">13dp</dimen>
+    <dimen name="place_group_gap">20dp</dimen>
+
+    <!-- The keys. -->
+    <dimen name="pad_width">372dp</dimen>
+    <dimen name="key_height">69dp</dimen>
+    <dimen name="key_gap">10dp</dimen>
+    <dimen name="key_text">26.4sp</dimen>
+</resources>

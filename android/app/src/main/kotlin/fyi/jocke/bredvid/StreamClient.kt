@@ -43,6 +43,12 @@ class StreamClient(
         /** The secret this device holds for the PC with [hostId], if any. */
         fun secretFor(hostId: String): ByteArray?
 
+        /**
+         * The PC said who it is (its CHALLENGE), before anything else happens:
+         * [hostName] is its name, or its address if it gave none.
+         */
+        fun onHostName(client: StreamClient, hostName: String)
+
         /** The PC gave this device a new secret; store it, replacing any old one. */
         fun onPaired(client: StreamClient, hostId: String, secret: ByteArray)
 
@@ -100,6 +106,7 @@ class StreamClient(
                 val challenge = readChallenge(input)
                 val hostId = challenge.getString("host_id")
                 val hostName = challenge.optString("host_name").ifEmpty { host }
+                listener.onHostName(this, hostName)
                 val nonce = Pairing.unhex(challenge.getString("nonce"))
                     ?: throw IOException("The PC sent a bad challenge")
                 val reply = JSONObject(hello.toString()).put("device_id", deviceId)

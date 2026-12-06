@@ -1,0 +1,14 @@
+res/font/mona_sans.ttf is Mona Sans, the variable font with a width axis
+(wdth 75-125) and a weight axis (wght 200-900), unmodified:
+
+  https://raw.githubusercontent.com/github/mona-sans/4bc6ba8b354c36b4fb66d32cd67b4c1f2beb0a06/googlefonts/variable/MonaSans%5Bwdth%2Cwght%5D.ttf
+
+  repository  https://github.com/github/mona-sans
+  file        googlefonts/variable/MonaSans[wdth,wght].ttf
+  commit      4bc6ba8b354c36b4fb66d32cd67b4c1f2beb0a06 (main, 2026-09-29; the latest release then was v2.0.27)
+  sha256      54e36a01c4c0e304b00a50effb4780867a18358bed460b636a4c83634d399511
+  size        348892 bytes
+
+Copyright 2022 The Mona Sans Project Authors (https://github.com/github/mona-sans).
+Licensed under the SIL Open Font License 1.1: see MonaSans-OFL.txt, the same
+text as host-ui/frontend/fonts/OFL.txt.
