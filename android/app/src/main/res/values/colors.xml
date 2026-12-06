@@ -11,4 +11,6 @@
     <color name="warn">#FABB41</color>
     <color name="overlay">#0A0E12</color>
     <color name="mint">#3DF5B8</color>
+    <!-- The app icon's square, as in gen_icons.py's BACKGROUND. -->
+    <color name="icon_background">#121518</color>
 </resources>

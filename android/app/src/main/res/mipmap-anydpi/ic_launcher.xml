@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher icon, laid out like host-ui's icon.ico: the mark at 78 % on a dark
+     square. 24 % inset on the 108dp layer puts the 64-unit mark box at 56dp, so the
+     mark stays inside the 66dp safe zone whatever mask the launcher uses. The
+     monochrome layer (themed icons, Android 13+) only uses the alpha channel, so the
+     same mark serves as its silhouette. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_background" />
+    <foreground>
+        <inset
+            android:drawable="@drawable/mark"
+            android:inset="24%" />
+    </foreground>
+    <monochrome>
+        <inset
+            android:drawable="@drawable/mark"
+            android:inset="24%" />
+    </monochrome>
+</adaptive-icon>
