@@ -10,7 +10,8 @@ Usage: bredvid-host [options]
   --port N         TCP port to listen on (default 7373)
   --test           stream a test pattern instead of the desktop
   --list           list displays and exit (Windows)
-  --output A:O     capture adapter A, output O (default: the first VDD display)
+  --output A:O     capture adapter A, output O, one device at a time (default:
+                   each device gets its own VDD display, up to 4 at once)
   --encoder NAME   native, nvenc or x264 (default: native for a display, nvenc
                    then x264 for --test); nvenc and x264 run through ffmpeg
   --fps N          capture rate (default: the client's refresh rate)
@@ -67,8 +68,8 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() {
-    // The elevated helper the host starts to add a mode to VDD's settings
-    // (`--vdd-add-mode WxH@HZ`); handled before anything else.
+    // The elevated helper the host starts to change VDD's settings
+    // (`--vdd-add-mode WxH@HZ`, `--vdd-set-count N`); handled before anything else.
     if let Some(code) = vdd::helper_exit_code() {
         exit(code);
     }

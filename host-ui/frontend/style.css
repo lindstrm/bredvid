@@ -119,6 +119,20 @@ p { margin: 0; }
 .rate b.none { color: var(--faint); font-weight: 400; }
 .rate svg { width: 190px; height: 30px; display: block; color: var(--accent-ink); }
 
+/* Two or more devices: a line each, with its own figure and Disconnect. */
+.now .sessions { grid-column: 1 / -1; grid-row: 3; display: flex; flex-direction: column; padding-left: 22px; min-width: 0; }
+.ses { display: flex; align-items: center; gap: 14px; min-height: 36px; font-size: 13px; color: var(--muted); min-width: 0; }
+.now .ses .dot { width: 7px; height: 7px; background: var(--accent); border: 0; }
+.now .ses.warn .dot { background: var(--warn); }
+.ses .nm { color: var(--ink); font-weight: 550; flex: none; max-width: 32%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ses .st { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.ses.warn .st { color: var(--warn); }
+.ses .mb { color: var(--ink); font-weight: 550; min-width: 8.5ch; text-align: right; flex: none; }
+.ses .mb.none { color: var(--faint); font-weight: 400; }
+.now.many .facts { color: var(--muted); } /* the lines say which device is wrong */
+.now.many .more { grid-row: 4; }
+.now.many .err { grid-row: 5; }
+
 /* The pairing code: big, wide, grouped in threes. (No tabular-nums anywhere:
    Mona Sans' tabular figures have a slashed zero.) */
 .code { font-size: 40px; line-height: 1; font-weight: 600; font-stretch: 125%; letter-spacing: .06em; white-space: nowrap; user-select: text; }

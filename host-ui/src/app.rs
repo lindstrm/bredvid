@@ -122,19 +122,19 @@ impl Shared {
                 inner.last_end.clone(),
             )
         };
-        let (devices, pending_code, session) = match &control {
+        let (devices, pending_code, sessions) = match &control {
             Some(c) => {
                 let pairing = c.pairing();
-                (pairing.devices(), pairing.pending_code(), c.session())
+                (pairing.devices(), pairing.pending_code(), c.sessions())
             }
-            None => (Vec::new(), None, None),
+            None => (Vec::new(), None, Vec::new()),
         };
         let outputs = display::outputs().unwrap_or_default();
         status::build(Parts {
             host: identity::host_info(self.port),
             server_error,
             outputs: &outputs,
-            session,
+            sessions,
             last_end,
             devices,
             pending_code,
@@ -448,7 +448,13 @@ fn update_tray(app: &AppHandle, snapshot: &Status) {
     let (line, look) = status::tray_line(snapshot);
     if let Some(items) = app.try_state::<TrayItems>() {
         let _ = items.status.set_text(&line);
-        let _ = items.disconnect.set_enabled(snapshot.session.is_some());
+        // Per device it's in the window; the tray ends them all.
+        let _ = items.disconnect.set_text(if snapshot.sessions.len() > 1 {
+            "Disconnect all"
+        } else {
+            "Disconnect"
+        });
+        let _ = items.disconnect.set_enabled(!snapshot.sessions.is_empty());
     }
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_icon(tray_icon(look));
@@ -464,7 +470,7 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// Tells the tablet first (CLOSE, so it doesn't reconnect), then exits.
+/// Tells every streaming device first (CLOSE, so none reconnects), then exits.
 fn quit_app(app: &AppHandle) {
     let shared = app.state::<Arc<Shared>>();
     if let Some(c) = shared.control()
@@ -523,11 +529,15 @@ fn get_state(shared: State<'_, Arc<Shared>>) -> Status {
     shared.snapshot()
 }
 
-/// Ends the running stream (the tablet gets CLOSE and doesn't reconnect).
-/// false if nothing was streaming or the server isn't running.
+/// Ends `device_id`'s stream, or every stream without one (each device gets
+/// CLOSE and doesn't reconnect). false if nothing (that device) was
+/// streaming or the server isn't running.
 #[tauri::command(rename_all = "snake_case")]
-fn disconnect(shared: State<'_, Arc<Shared>>) -> bool {
-    let done = shared.control().is_some_and(|c| c.disconnect());
+fn disconnect(shared: State<'_, Arc<Shared>>, device_id: Option<String>) -> bool {
+    let done = shared.control().is_some_and(|c| match &device_id {
+        Some(id) => c.disconnect_device(id),
+        None => c.disconnect(),
+    });
     shared.changed();
     done
 }

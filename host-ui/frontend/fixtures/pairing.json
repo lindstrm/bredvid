@@ -49,7 +49,7 @@
       "is_virtual": true
     }
   ],
-  "session": null,
+  "sessions": [],
   "last_end": null,
   "devices": [
     {

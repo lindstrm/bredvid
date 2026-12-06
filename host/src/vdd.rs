@@ -17,6 +17,13 @@
 //! current size, as before. The whole attempt stays within [`BUDGET`], because
 //! the app gives up when STREAM_START hasn't come 10 s after it connected.
 //!
+//! When several devices stream at once, each has its own VDD display, found
+//! by its monitor ID (which survives a reload, unlike `\\.\DISPLAYn`). When
+//! none is free, [`grow`] raises `<monitors><count>` in the same file and
+//! reloads the driver (or starts the helper with `--vdd-set-count N`). A
+//! reload re-creates every VDD display, so other sessions find theirs again
+//! (`capture.rs`) or end without CLOSE and reconnect.
+//!
 //! The text handling (finding and adding modes in the XML while keeping the
 //! file's formatting), the pipe message, `WxH@HZ`, and the steps above
 //! (through [`Backend`], so a fake can drive them) are plain Rust and tested on
@@ -37,6 +44,10 @@ pub const DEFAULT_DIR: &str = r"C:\VirtualDisplayDriver";
 pub const SETTINGS_FILE: &str = "vdd_settings.xml";
 /// First argument of the elevated helper launch: `--vdd-add-mode 2560x1600@60`.
 pub const HELPER_FLAG: &str = "--vdd-add-mode";
+/// The other helper launch: `--vdd-set-count 2` (one more virtual display).
+pub const COUNT_FLAG: &str = "--vdd-set-count";
+/// More virtual displays than this are never asked for.
+pub const MAX_COUNT: u32 = 16;
 /// The whole attempt, so STREAM_START still reaches the app within its 10 s.
 pub const BUDGET: Duration = Duration::from_secs(7);
 /// A mode switch isn't started with less than this left of [`BUDGET`]:
@@ -126,6 +137,11 @@ pub fn admin_message(mode: Mode) -> String {
         "Windows is asking to let Bredvid add {}x{} to the virtual display. Allow it on the PC, then connect again.",
         mode.width, mode.height
     )
+}
+
+/// The text the tablet shows while the UAC prompt for another display is up.
+pub fn count_admin_message() -> String {
+    "Windows is asking to let Bredvid add another virtual display for this device. Allow it on the PC, then connect again.".into()
 }
 
 // ---------------------------------------------------------------- the XML
@@ -338,6 +354,43 @@ pub fn add_mode(xml: &str, mode: Mode) -> Result<Option<String>, String> {
     Ok(Some(out))
 }
 
+/// Where `<monitors><count>N</count>` is: the byte range of N (trimmed).
+fn count_span(xml: &str) -> Result<(usize, usize), String> {
+    let m = mask_comments(xml);
+    let none = || "it has no <monitors><count> to change".to_string();
+    let (_, open_end, empty) = find_open(&m, 0, m.len(), "monitors").ok_or_else(none)?;
+    if empty {
+        return Err(none());
+    }
+    let (close, _) = find_close(&m, open_end, m.len(), "monitors").ok_or_else(none)?;
+    let (_, count_open, empty) = find_open(&m, open_end, close, "count").ok_or_else(none)?;
+    if empty {
+        return Err(none());
+    }
+    let (count_close, _) = find_close(&m, count_open, close, "count").ok_or_else(none)?;
+    let raw = &xml[count_open..count_close];
+    let start = count_open + (raw.len() - raw.trim_start().len());
+    let end = count_close - (raw.len() - raw.trim_end().len());
+    Ok((start, end.max(start)))
+}
+
+/// The number of virtual displays the settings ask for. VDD treats 0 (or
+/// anything it can't read) as 1.
+pub fn monitor_count(xml: &str) -> Result<u32, String> {
+    let (start, end) = count_span(xml)?;
+    Ok(xml[start..end].parse::<u32>().unwrap_or(1).max(1))
+}
+
+/// Sets `<monitors><count>` to `count`, changing nothing else in the text.
+/// `Ok(None)` if it already asks for that many or more (never lowers it).
+pub fn set_count(xml: &str, count: u32) -> Result<Option<String>, String> {
+    if monitor_count(xml)? >= count {
+        return Ok(None);
+    }
+    let (start, end) = count_span(xml)?;
+    Ok(Some(format!("{}{count}{}", &xml[..start], &xml[end..])))
+}
+
 /// Why the settings file couldn't be changed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FileError {
@@ -358,6 +411,21 @@ impl FileError {
 /// Ok(true) if it was added. The write is atomic (a temp file in the same
 /// folder, then a rename over the old one).
 pub fn add_mode_to_file(path: &Path, mode: Mode) -> Result<bool, FileError> {
+    edit_file(path, |text| add_mode(text, mode))
+}
+
+/// Raises the settings file's display count to `count` unless it already
+/// asks for that many; Ok(true) if it changed. Atomic like [`add_mode_to_file`].
+pub fn set_count_in_file(path: &Path, count: u32) -> Result<bool, FileError> {
+    edit_file(path, |text| set_count(text, count))
+}
+
+/// Reads the settings file, applies `edit` (None: nothing to change) and
+/// writes the result atomically.
+fn edit_file(
+    path: &Path,
+    edit: impl FnOnce(&str) -> Result<Option<String>, String>,
+) -> Result<bool, FileError> {
     let shown = path.display();
     let bytes = fs::read(path).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => FileError::Other(format!(
@@ -368,8 +436,7 @@ pub fn add_mode_to_file(path: &Path, mode: Mode) -> Result<bool, FileError> {
     })?;
     let text = String::from_utf8(bytes)
         .map_err(|_| FileError::Other(format!("{shown} isn't UTF-8 text")))?;
-    let Some(new) = add_mode(&text, mode).map_err(|e| FileError::Other(format!("{shown}: {e}")))?
-    else {
+    let Some(new) = edit(&text).map_err(|e| FileError::Other(format!("{shown}: {e}")))? else {
         return Ok(false);
     };
     write_atomic(path, new.as_bytes()).map_err(|e| {
@@ -409,15 +476,15 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 // ------------------------------------------------------------ the steps
 
 /// What the device asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// Which VDD display: 0 for the first one (`display::Output::is_virtual`)
-    /// in DXGI order, 1 for the second... Found again by this after a reload,
-    /// since its `\\.\DISPLAYn` name may change.
-    pub nth: usize,
+    /// Which VDD display: its [`crate::display::Output::id`] (the monitor
+    /// ID), which stays the same after a reload while its `\\.\DISPLAYn`
+    /// name may change.
+    pub display: String,
 }
 
 /// How the attempt ended.
@@ -441,8 +508,14 @@ pub struct Vdd {
     pub height: u32,
 }
 
+/// A clock that the steps can wait on (real, or a fake's).
+pub trait Clocked {
+    fn now(&self) -> Instant;
+    fn sleep(&mut self, d: Duration);
+}
+
 /// What the steps need from Windows (and a fake in the tests).
-pub trait Backend {
+pub trait Backend: Clocked {
     /// The VDD display now, or None while it's gone (during a reload).
     fn vdd(&mut self) -> Option<Vdd>;
     /// Modes Windows offers on `device`: width, height, Hz.
@@ -462,8 +535,6 @@ pub trait Backend {
     fn reload(&mut self, until: Instant) -> Result<(), String>;
     /// Starts the elevated helper for `mode` without waiting for it.
     fn ask_admin(&mut self, mode: Mode) -> Result<(), String>;
-    fn now(&self) -> Instant;
-    fn sleep(&mut self, d: Duration);
 }
 
 /// What earlier attempts left behind (the open UAC prompt, a "no", a reload
@@ -473,6 +544,10 @@ pub struct Memory {
     prompt_open: bool,
     declined: Option<(Mode, Instant)>,
     reload_failed: Option<(Mode, Instant)>,
+    /// The same three for adding a display ([`grow`]).
+    count_prompt_open: bool,
+    count_declined: Option<Instant>,
+    grow_failed: Option<Instant>,
 }
 
 /// [`Memory::ask`]'s answer.
@@ -492,6 +567,9 @@ impl Memory {
             prompt_open: false,
             declined: None,
             reload_failed: None,
+            count_prompt_open: false,
+            count_declined: None,
+            grow_failed: None,
         }
     }
 
@@ -514,10 +592,34 @@ impl Memory {
             self.reload_failed = None;
         }
     }
+
+    /// Like [`Memory::ask`], for the helper that adds a display.
+    pub fn ask_count(&mut self, now: Instant) -> Ask {
+        if self.count_prompt_open {
+            return Ask::AlreadyOpen;
+        }
+        if self.count_declined.is_some_and(|at| within(at, now)) {
+            return Ask::DeclinedRecently;
+        }
+        self.count_prompt_open = true;
+        Ask::Launch
+    }
+
+    pub fn count_prompt_done(&mut self, declined: bool, now: Instant) {
+        self.count_prompt_open = false;
+        self.count_declined = declined.then_some(now);
+        if !declined {
+            self.grow_failed = None;
+        }
+    }
+}
+
+fn within(at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(at) < HOLD_OFF
 }
 
 fn recent(what: Option<(Mode, Instant)>, mode: Mode, now: Instant) -> bool {
-    what.is_some_and(|(m, at)| m == mode && now.saturating_duration_since(at) < HOLD_OFF)
+    what.is_some_and(|(m, at)| m == mode && within(at, now))
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -534,8 +636,21 @@ pub fn run(
     cancel: &dyn Fn() -> bool,
     log: &dyn Fn(String),
 ) -> Outcome {
+    let until = b.now() + BUDGET;
+    run_until(b, req, until, memory, cancel, log)
+}
+
+/// [`run`], finished by `deadline` (what is left of a session's budget
+/// after adding a display took part of it).
+pub fn run_until(
+    b: &mut impl Backend,
+    req: &Request,
+    deadline: Instant,
+    memory: &Mutex<Memory>,
+    cancel: &dyn Fn() -> bool,
+    log: &dyn Fn(String),
+) -> Outcome {
     let start = b.now();
-    let deadline = start + BUDGET;
     let (w, h) = (req.width, req.height);
     let give_up = |why: String| {
         log(format!(
@@ -648,7 +763,125 @@ pub fn run(
     lock(memory).reload_failed = Some((mode, b.now()));
     give_up(format!(
         "the driver didn't offer it within {:.0} s of the reload",
-        secs(BUDGET - SWITCH_RESERVE)
+        secs(wait_until.saturating_duration_since(start))
+    ))
+}
+
+// ------------------------------------------------------ another display
+
+/// What [`grow_steps`] needs from Windows (and a fake in the tests).
+pub trait CountBackend: Clocked {
+    /// The VDD displays now (their [`crate::display::Output::id`]s), or
+    /// None if Windows can't say.
+    fn screens(&mut self) -> Option<Vec<String>>;
+    fn settings_path(&mut self) -> PathBuf;
+    /// Raises the settings' count to `count` ([`set_count_in_file`]).
+    fn set_count(&mut self, path: &Path, count: u32) -> Result<bool, FileError>;
+    /// Tells the driver to re-read its settings; gives up at `until`.
+    fn reload(&mut self, until: Instant) -> Result<(), String>;
+    /// Starts the elevated helper with `--vdd-set-count count`, not waiting.
+    fn ask_admin_count(&mut self, count: u32) -> Result<(), String>;
+}
+
+/// How [`grow_steps`] went.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Grown {
+    /// There are `want` displays now; these IDs are new.
+    Added(Vec<String>),
+    /// Refuse this connection with this text (the UAC prompt is up).
+    Refuse(String),
+    /// It didn't work (why, for the log); nothing to wait for.
+    Failed(String),
+}
+
+/// Makes the driver offer `want` displays: raise `<monitors><count>` in its
+/// settings (never lowering it), reload, and wait until Windows lists them,
+/// all by `until`. A reload re-creates every VDD display, so every screen
+/// on one blanks for a moment.
+pub fn grow_steps(
+    b: &mut impl CountBackend,
+    want: usize,
+    until: Instant,
+    memory: &Mutex<Memory>,
+    cancel: &dyn Fn() -> bool,
+    log: &dyn Fn(String),
+) -> Grown {
+    let start = b.now();
+    let before = b.screens().unwrap_or_default();
+    if before.len() >= want {
+        return Grown::Added(Vec::new());
+    }
+    // Waiting for another device's change used up the time: a reload now
+    // couldn't finish, and failing it would hold off the next try for no reason.
+    if until.saturating_duration_since(start) < SWITCH_RESERVE {
+        return Grown::Failed("no time was left to add a display".into());
+    }
+    if lock(memory).grow_failed.is_some_and(|at| within(at, start)) {
+        return Grown::Failed(
+            "adding a virtual display didn't work a moment ago (restart the PC, or add one in Virtual Driver Control)".into(),
+        );
+    }
+    let count = (want as u32).min(MAX_COUNT);
+    let path = b.settings_path();
+    log(format!(
+        "  every virtual display is in use; asking the driver for {count} in {}",
+        path.display()
+    ));
+    match b.set_count(&path, count) {
+        Ok(_) => {}
+        Err(FileError::Denied(e)) => {
+            let asked = lock(memory).ask_count(b.now());
+            return match asked {
+                Ask::Launch => match b.ask_admin_count(count) {
+                    Ok(()) => {
+                        log(format!(
+                            "  {e}; asking Windows to let Bredvid add it as administrator"
+                        ));
+                        Grown::Refuse(count_admin_message())
+                    }
+                    Err(why) => {
+                        lock(memory).count_prompt_done(false, b.now());
+                        Grown::Failed(format!("{e}, and {why}"))
+                    }
+                },
+                Ask::AlreadyOpen => Grown::Refuse(count_admin_message()),
+                Ask::DeclinedRecently => Grown::Failed(format!(
+                    "{e}, and adding a display as administrator was declined a moment ago"
+                )),
+            };
+        }
+        Err(FileError::Other(e)) => return Grown::Failed(e),
+    }
+    if cancel() {
+        return Grown::Failed("the connection was stopped".into());
+    }
+    log("  reloading the Virtual Display Driver; every virtual display blanks for a moment".into());
+    if let Err(e) = b.reload(until) {
+        lock(memory).grow_failed = Some(b.now());
+        return Grown::Failed(format!("couldn't reload the Virtual Display Driver: {e}"));
+    }
+    loop {
+        if cancel() {
+            return Grown::Failed("the connection was stopped".into());
+        }
+        if let Some(now) = b.screens()
+            && now.len() >= want
+        {
+            let new: Vec<String> = now.into_iter().filter(|s| !before.contains(s)).collect();
+            log(format!(
+                "  the driver has {want} displays now ({:.1} s)",
+                secs(b.now() - start)
+            ));
+            return Grown::Added(new);
+        }
+        if !nap(b, until) {
+            break;
+        }
+    }
+    lock(memory).grow_failed = Some(b.now());
+    Grown::Failed(format!(
+        "the driver didn't add a display within {:.0} s of the reload",
+        secs(until.saturating_duration_since(start))
     ))
 }
 
@@ -695,7 +928,7 @@ fn switch(
 }
 
 /// Sleeps one poll, but not past `until`; false once `until` has come.
-fn nap(b: &mut impl Backend, until: Instant) -> bool {
+fn nap(b: &mut impl Clocked, until: Instant) -> bool {
     let left = until.saturating_duration_since(b.now());
     if left.is_zero() {
         return false;
@@ -706,31 +939,52 @@ fn nap(b: &mut impl Backend, until: Instant) -> bool {
 
 // ------------------------------------------------------- entry points
 
-/// One mode change at a time.
+/// One mode change (or driver reload) at a time.
 #[cfg(windows)]
 static CHANGING: Mutex<()> = Mutex::new(());
 #[cfg(windows)]
 static MEMORY: Mutex<Memory> = Mutex::new(Memory::new());
 
+/// Waits for [`CHANGING`] until `until`; None if another change still runs then.
+#[cfg(windows)]
+fn one_at_a_time(until: Instant) -> Option<std::sync::MutexGuard<'static, ()>> {
+    loop {
+        match CHANGING.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    }
+}
+
 /// Makes the VDD display the device's size before a session streams (see
-/// the module docs). Windows only; elsewhere nothing happens.
-pub fn match_display(req: &Request, cancel: &dyn Fn() -> bool, log: &dyn Fn(String)) -> Outcome {
+/// the module docs), done by `until`. Windows only; elsewhere nothing happens.
+pub fn match_display(
+    req: &Request,
+    until: Instant,
+    cancel: &dyn Fn() -> bool,
+    log: &dyn Fn(String),
+) -> Outcome {
     #[cfg(windows)]
     {
-        let _one_at_a_time = match CHANGING.try_lock() {
-            Ok(g) => g,
-            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                log(
-                    "  another resolution change is still running; streaming at the current size"
-                        .into(),
-                );
-                return Outcome::Unchanged;
-            }
+        // Another device's change may be running: wait a little, leaving
+        // time for a switch.
+        let Some(_one) = one_at_a_time(until.checked_sub(SWITCH_RESERVE).unwrap_or(until)) else {
+            log(
+                "  another resolution change is still running; streaming at the current size"
+                    .into(),
+            );
+            return Outcome::Unchanged;
         };
-        run(
-            &mut win::Windows { nth: req.nth },
+        run_until(
+            &mut win::Windows {
+                display: req.display.clone(),
+            },
             req,
+            until,
             &MEMORY,
             cancel,
             log,
@@ -738,33 +992,76 @@ pub fn match_display(req: &Request, cancel: &dyn Fn() -> bool, log: &dyn Fn(Stri
     }
     #[cfg(not(windows))]
     {
-        let _ = (req, cancel, log);
+        let _ = (req, until, cancel, log);
         Outcome::Unchanged
     }
 }
 
-/// The mode argument if this launch is the elevated helper: `args` (program
-/// name first) has [`HELPER_FLAG`] as its first argument. An empty string if
-/// the value is missing.
-pub fn helper_arg(args: impl IntoIterator<Item = OsString>) -> Option<String> {
-    let mut args = args.into_iter().skip(1);
-    if args.next()? != HELPER_FLAG {
-        return None;
+/// Makes the driver offer `want` virtual displays (see [`grow_steps`]), done
+/// by `until`. Windows only; elsewhere it fails.
+pub fn grow(want: usize, until: Instant, cancel: &dyn Fn() -> bool, log: &dyn Fn(String)) -> Grown {
+    #[cfg(windows)]
+    {
+        let Some(_one) = one_at_a_time(until) else {
+            return Grown::Failed("another display change took too long".into());
+        };
+        grow_steps(
+            &mut win::Windows {
+                display: String::new(),
+            },
+            want,
+            until,
+            &MEMORY,
+            cancel,
+            log,
+        )
     }
-    Some(
-        args.next()
-            .map(|a| a.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    )
+    #[cfg(not(windows))]
+    {
+        let _ = (want, until, cancel, log);
+        Grown::Failed("adding a virtual display is Windows-only".into())
+    }
+}
+
+/// Which elevated helper a launch is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Helper {
+    /// `--vdd-add-mode WxH@HZ`
+    AddMode(String),
+    /// `--vdd-set-count N`
+    SetCount(String),
+}
+
+/// The helper and its argument if this launch is the elevated helper:
+/// `args` (program name first) has [`HELPER_FLAG`] or [`COUNT_FLAG`] as its
+/// first argument. The argument is empty if missing.
+pub fn helper_arg(args: impl IntoIterator<Item = OsString>) -> Option<Helper> {
+    let mut args = args.into_iter().skip(1);
+    let flag = args.next()?;
+    let value = args
+        .next()
+        .map(|a| a.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if flag == HELPER_FLAG {
+        Some(Helper::AddMode(value))
+    } else if flag == COUNT_FLAG {
+        Some(Helper::SetCount(value))
+    } else {
+        None
+    }
 }
 
 /// For the very start of `main` (before argument parsing, the tray app's
-/// single-instance check, anything): if this is the elevated helper launch
-/// (`--vdd-add-mode WxH@HZ`), adds the mode to VDD's settings, reloads the
-/// driver, and returns the exit code. None for a normal launch.
+/// single-instance check, anything): if this is an elevated helper launch
+/// (`--vdd-add-mode WxH@HZ` or `--vdd-set-count N`), changes VDD's settings,
+/// reloads the driver, and returns the exit code. None for a normal launch.
 pub fn helper_exit_code() -> Option<i32> {
     let arg = helper_arg(std::env::args_os())?;
-    Some(match helper(&arg) {
+    let result = match &arg {
+        Helper::AddMode(mode) => helper(mode),
+        Helper::SetCount(count) => count_helper(count),
+    };
+    Some(match result {
         Ok(done) => {
             println!("{done}");
             0
@@ -775,6 +1072,31 @@ pub fn helper_exit_code() -> Option<i32> {
             1
         }
     })
+}
+
+/// `--vdd-set-count N`: a whole number from 1 to [`MAX_COUNT`].
+pub fn parse_count(s: &str) -> Result<u32, String> {
+    match s.trim().parse::<u32>() {
+        Ok(n) if (1..=MAX_COUNT).contains(&n) => Ok(n),
+        _ => Err(format!(
+            "expected a number of displays from 1 to {MAX_COUNT}, not {s:?}"
+        )),
+    }
+}
+
+fn count_helper(arg: &str) -> Result<String, String> {
+    let count = parse_count(arg)?;
+    let path = helper_settings_path()?;
+    let changed = set_count_in_file(&path, count).map_err(|e| e.message().to_string())?;
+    let what = if changed {
+        format!("{} now asks for {count} virtual displays", path.display())
+    } else {
+        format!("{} already asks for {count} or more", path.display())
+    };
+    helper_reload().map_err(|e| {
+        format!("{what}, but the driver didn't reload: {e}. Reload it in Virtual Driver Control, or restart the PC.")
+    })?;
+    Ok(format!("{what}; the driver reloaded"))
 }
 
 fn helper(arg: &str) -> Result<String, String> {
@@ -823,7 +1145,9 @@ fn show_error(text: &str) {
         MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW,
     };
     use windows::core::{HSTRING, w};
-    let text = HSTRING::from(format!("Bredvid couldn't add the mode: {text}"));
+    let text = HSTRING::from(format!(
+        "Bredvid couldn't change the virtual display: {text}"
+    ));
     unsafe {
         MessageBoxW(
             None,
@@ -865,7 +1189,47 @@ mod win {
     use windows::core::{HSTRING, PCWSTR, w};
 
     pub struct Windows {
-        pub nth: usize,
+        /// The VDD display the mode steps work on (`Output::id`).
+        pub display: String,
+    }
+
+    impl Clocked for Windows {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+
+        fn sleep(&mut self, d: Duration) {
+            thread::sleep(d)
+        }
+    }
+
+    impl CountBackend for Windows {
+        fn screens(&mut self) -> Option<Vec<String>> {
+            Some(
+                crate::display::outputs()
+                    .ok()?
+                    .iter()
+                    .filter(|o| o.is_virtual())
+                    .map(|o| o.id().to_string())
+                    .collect(),
+            )
+        }
+
+        fn settings_path(&mut self) -> PathBuf {
+            settings_path()
+        }
+
+        fn set_count(&mut self, path: &Path, count: u32) -> Result<bool, FileError> {
+            set_count_in_file(path, count)
+        }
+
+        fn reload(&mut self, until: Instant) -> Result<(), String> {
+            pipe_command("RELOAD_DRIVER", until).map(|_| ())
+        }
+
+        fn ask_admin_count(&mut self, count: u32) -> Result<(), String> {
+            launch_count_helper(count)
+        }
     }
 
     impl Backend for Windows {
@@ -873,8 +1237,7 @@ mod win {
             crate::display::outputs()
                 .ok()?
                 .into_iter()
-                .filter(|o| o.is_virtual())
-                .nth(self.nth)
+                .find(|o| o.is_virtual() && o.id() == self.display)
                 .map(|o| Vdd {
                     device_name: o.device_name,
                     width: o.width,
@@ -910,14 +1273,6 @@ mod win {
 
         fn ask_admin(&mut self, mode: Mode) -> Result<(), String> {
             launch_helper(mode)
-        }
-
-        fn now(&self) -> Instant {
-            Instant::now()
-        }
-
-        fn sleep(&mut self, d: Duration) {
-            thread::sleep(d)
         }
     }
 
@@ -1093,6 +1448,33 @@ mod win {
                         "virtual display: adding {}x{} as administrator was declined",
                         mode.width, mode.height
                     ),
+                    Err(e) => {
+                        format!("virtual display: couldn't start the administrator helper: {e}")
+                    }
+                });
+            })
+            .map_err(|e| format!("couldn't start the administrator helper: {e}"))?;
+        Ok(())
+    }
+
+    /// Like [`launch_helper`], with `--vdd-set-count count`.
+    fn launch_count_helper(count: u32) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| format!("can't find this program: {e}"))?;
+        let params = format!("{COUNT_FLAG} {count}");
+        thread::Builder::new()
+            .name("vdd-elevate".into())
+            .spawn(move || {
+                let result = elevate(&exe, &params);
+                let declined =
+                    matches!(&result, Err(e) if e.code() == ERROR_CANCELLED.to_hresult());
+                lock(&MEMORY).count_prompt_done(declined, Instant::now());
+                crate::log::say(match result {
+                    Ok(()) => format!(
+                        "virtual display: started the administrator helper to make {count} displays"
+                    ),
+                    Err(_) if declined => {
+                        "virtual display: adding a display as administrator was declined".into()
+                    }
                     Err(e) => {
                         format!("virtual display: couldn't start the administrator helper: {e}")
                     }
@@ -1407,12 +1789,21 @@ mod tests {
         let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
         assert_eq!(
             helper_arg(args(&["bredvid.exe", "--vdd-add-mode", "2560x1600@60"])),
-            Some("2560x1600@60".into())
+            Some(Helper::AddMode("2560x1600@60".into()))
         );
         assert_eq!(
             helper_arg(args(&["bredvid.exe", "--vdd-add-mode"])),
-            Some(String::new())
+            Some(Helper::AddMode(String::new()))
         );
+        assert_eq!(
+            helper_arg(args(&["bredvid.exe", "--vdd-set-count", "2"])),
+            Some(Helper::SetCount("2".into()))
+        );
+        assert_eq!(parse_count("2"), Ok(2));
+        assert_eq!(parse_count(" 16 "), Ok(16));
+        for bad in ["", "0", "17", "-1", "two"] {
+            assert!(parse_count(bad).is_err(), "{bad:?} parsed");
+        }
         assert_eq!(helper_arg(args(&["bredvid.exe", "--minimized"])), None);
         assert_eq!(
             helper_arg(args(&["bredvid.exe", "--port", "1", "--vdd-add-mode"])),
@@ -1494,7 +1885,7 @@ mod tests {
         width: 2560,
         height: 1600,
         fps: 60,
-        nth: 0,
+        display: String::new(),
     };
 
     /// After a reload the display is gone for a while, then back under
@@ -1617,7 +2008,9 @@ mod tests {
             self.calls.push(format!("ask_admin {mode}"));
             self.admin_result.clone()
         }
+    }
 
+    impl Clocked for Fake {
         fn now(&self) -> Instant {
             self.start + self.now
         }
@@ -1870,5 +2263,253 @@ mod tests {
             fake.elapsed()
         );
         assert!(!fake.calls.iter().any(|c| c.starts_with("switch")));
+    }
+    // ---- the display count
+
+    #[test]
+    fn reads_and_raises_the_display_count_keeping_everything_else() {
+        assert_eq!(monitor_count(DEFAULT), Ok(1));
+        let two = set_count(DEFAULT, 2).unwrap().unwrap();
+        assert_eq!(two, DEFAULT.replace("<count>1</count>", "<count>2</count>"));
+        assert_eq!(monitor_count(&two), Ok(2));
+        // Never lowered, and nothing to do when it asks for enough already.
+        assert_eq!(set_count(&two, 2).unwrap(), None);
+        assert_eq!(set_count(&two, 1).unwrap(), None);
+        // Spaces inside the tag, CRLF, a commented-out decoy, a one-liner.
+        let odd = "<vdd_settings>\r\n<!-- <monitors><count>9</count></monitors> -->\r\n\t<monitors>\r\n\t\t<count> 1 </count>\r\n\t</monitors>\r\n</vdd_settings>\r\n";
+        assert_eq!(monitor_count(odd), Ok(1));
+        assert_eq!(
+            set_count(odd, 3).unwrap().unwrap(),
+            odd.replace("<count> 1 </count>", "<count> 3 </count>")
+        );
+        let line = "<vdd_settings><monitors><count>0</count></monitors></vdd_settings>";
+        assert_eq!(monitor_count(line), Ok(1), "VDD treats 0 as 1");
+        assert_eq!(
+            set_count(line, 2).unwrap().unwrap(),
+            "<vdd_settings><monitors><count>2</count></monitors></vdd_settings>"
+        );
+        for bad in [
+            "<vdd_settings><resolutions/></vdd_settings>",
+            "<vdd_settings><monitors/></vdd_settings>",
+            "<vdd_settings><monitors></monitors></vdd_settings>",
+            "<vdd_settings><!-- <monitors><count>1</count></monitors> --></vdd_settings>",
+        ] {
+            let err = set_count(bad, 2).unwrap_err();
+            assert!(err.contains("<count>"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn raises_the_count_in_the_file_atomically() {
+        let dir = scratch("count");
+        let path = dir.join(SETTINGS_FILE);
+        fs::write(
+            &path,
+            SIX.replace(
+                "<vdd_settings>",
+                "<vdd_settings>\n      <monitors><count>1</count></monitors>",
+            ),
+        )
+        .unwrap();
+        assert_eq!(set_count_in_file(&path, 2), Ok(true));
+        assert_eq!(set_count_in_file(&path, 2), Ok(false));
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(monitor_count(&text), Ok(2));
+        assert_eq!(sizes(&text).len(), 5, "the modes are untouched");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A fake driver for [`grow_steps`]: a reload takes the displays away for
+    /// a while, then brings back as many as the file asks for (or not).
+    struct Counting {
+        start: Instant,
+        now: Duration,
+        screens: Vec<String>,
+        count: u32,
+        file: Result<(), FileError>,
+        reload_result: Result<(), String>,
+        /// How long the displays are gone after a reload.
+        gone: Duration,
+        /// Whether a reload brings the new count (RELOAD_DRIVER is unproven).
+        reload_works: bool,
+        back_at: Option<Duration>,
+        admin_result: Result<(), String>,
+        calls: Vec<String>,
+    }
+
+    fn screen(n: usize) -> String {
+        format!(r"MONITOR\MTT1337\{{4d36e96e-e325-11ce-bfc1-08002be10318}}\{n:04}")
+    }
+
+    impl Counting {
+        fn new(n: usize) -> Self {
+            Self {
+                start: Instant::now(),
+                now: Duration::ZERO,
+                screens: (1..=n).map(screen).collect(),
+                count: n as u32,
+                file: Ok(()),
+                reload_result: Ok(()),
+                gone: Duration::from_millis(1500),
+                reload_works: true,
+                back_at: None,
+                admin_result: Ok(()),
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl Clocked for Counting {
+        fn now(&self) -> Instant {
+            self.start + self.now
+        }
+
+        fn sleep(&mut self, d: Duration) {
+            self.now += d;
+        }
+    }
+
+    impl CountBackend for Counting {
+        fn screens(&mut self) -> Option<Vec<String>> {
+            if let Some(at) = self.back_at {
+                if self.now < at {
+                    return Some(Vec::new());
+                }
+                self.back_at = None;
+                let n = if self.reload_works {
+                    self.count as usize
+                } else {
+                    self.screens.len()
+                };
+                self.screens = (1..=n).map(screen).collect();
+            }
+            Some(self.screens.clone())
+        }
+
+        fn settings_path(&mut self) -> PathBuf {
+            PathBuf::from(r"C:\ProgramData\Bredvid\Display\vdd_settings.xml")
+        }
+
+        fn set_count(&mut self, _: &Path, count: u32) -> Result<bool, FileError> {
+            self.calls.push(format!("count {count}"));
+            self.file.clone()?;
+            let changed = count > self.count;
+            self.count = self.count.max(count);
+            Ok(changed)
+        }
+
+        fn reload(&mut self, until: Instant) -> Result<(), String> {
+            self.calls.push("reload".into());
+            assert!(until <= self.start + BUDGET);
+            self.now += Duration::from_millis(300);
+            if self.reload_result.is_ok() {
+                self.back_at = Some(self.now + self.gone);
+            }
+            self.reload_result.clone()
+        }
+
+        fn ask_admin_count(&mut self, count: u32) -> Result<(), String> {
+            self.calls.push(format!("ask_admin_count {count}"));
+            self.admin_result.clone()
+        }
+    }
+
+    fn grow_fake(fake: &mut Counting, want: usize, memory: &Mutex<Memory>) -> (Grown, Vec<String>) {
+        let lines = RefCell::new(Vec::new());
+        let until = fake.now() + BUDGET - Duration::from_secs(1);
+        let grown = grow_steps(fake, want, until, memory, &|| false, &|l| {
+            lines.borrow_mut().push(l)
+        });
+        assert!(fake.now <= BUDGET, "took {:?}", fake.now);
+        (grown, lines.into_inner())
+    }
+
+    #[test]
+    fn grows_by_one_display_and_names_the_new_one() {
+        let mut fake = Counting::new(1);
+        let (grown, lines) = grow_fake(&mut fake, 2, &Mutex::new(Memory::new()));
+        assert_eq!(grown, Grown::Added(vec![screen(2)]), "{lines:?}");
+        assert_eq!(fake.calls, ["count 2", "reload"]);
+        assert!(lines.iter().any(|l| l.contains("blanks")), "{lines:?}");
+        assert!(
+            lines.last().unwrap().contains("has 2 displays"),
+            "{lines:?}"
+        );
+
+        // Enough already: nothing happens.
+        let (grown, _) = grow_fake(&mut fake, 2, &Mutex::new(Memory::new()));
+        assert_eq!(grown, Grown::Added(vec![]));
+        assert_eq!(fake.calls.len(), 2);
+    }
+
+    #[test]
+    fn a_reload_that_adds_nothing_fails_inside_the_budget_and_isnt_repeated() {
+        let memory = Mutex::new(Memory::new());
+        let mut fake = Counting::new(1);
+        fake.reload_works = false;
+        let (grown, lines) = grow_fake(&mut fake, 2, &memory);
+        assert!(
+            matches!(&grown, Grown::Failed(why) if why.contains("didn't add a display")),
+            "{grown:?} {lines:?}"
+        );
+        assert!(fake.now <= BUDGET - Duration::from_secs(1));
+        // The next device doesn't wait again: it fails at once.
+        let calls = fake.calls.len();
+        let (grown, _) = grow_fake(&mut fake, 2, &memory);
+        assert!(matches!(&grown, Grown::Failed(why) if why.contains("a moment ago")));
+        assert_eq!(fake.calls.len(), calls);
+
+        // No pipe at all.
+        let mut fake = Counting::new(1);
+        fake.reload_result = Err("its control pipe isn't there".into());
+        let (grown, _) = grow_fake(&mut fake, 2, &Mutex::new(Memory::new()));
+        assert!(matches!(&grown, Grown::Failed(why) if why.contains("control pipe")));
+    }
+
+    #[test]
+    fn no_time_left_fails_without_touching_anything() {
+        let memory = Mutex::new(Memory::new());
+        let mut fake = Counting::new(1);
+        let until = fake.now() + Duration::from_millis(500);
+        let grown = grow_steps(&mut fake, 2, until, &memory, &|| false, &|_| {});
+        assert!(matches!(&grown, Grown::Failed(why) if why.contains("no time")));
+        assert!(fake.calls.is_empty());
+        // Not remembered as a failed reload: the next device tries.
+        assert_eq!(
+            grow_fake(&mut fake, 2, &memory).0,
+            Grown::Added(vec![screen(2)])
+        );
+    }
+
+    #[test]
+    fn a_protected_file_asks_for_admin_once_then_fails_after_a_no() {
+        let memory = Mutex::new(Memory::new());
+        let mut fake = Counting::new(1);
+        fake.file = Err(FileError::Denied(
+            "can't write vdd_settings.xml: Access is denied. (os error 5)".into(),
+        ));
+        let (grown, _) = grow_fake(&mut fake, 2, &memory);
+        assert_eq!(grown, Grown::Refuse(count_admin_message()));
+        assert_eq!(fake.calls, ["count 2", "ask_admin_count 2"]);
+        // While the prompt is up: the same answer, no second prompt.
+        assert_eq!(
+            grow_fake(&mut fake, 2, &memory).0,
+            Grown::Refuse(count_admin_message())
+        );
+        assert_eq!(fake.calls.len(), 3);
+        // Declined: fail (the caller falls back), without asking again.
+        lock(&memory).count_prompt_done(true, fake.now());
+        let (grown, _) = grow_fake(&mut fake, 2, &memory);
+        assert!(matches!(&grown, Grown::Failed(why) if why.contains("declined")));
+        assert!(!fake.calls.last().unwrap().starts_with("ask_admin"));
+        // A helper that can't start isn't left as an open prompt.
+        let memory = Mutex::new(Memory::new());
+        fake.admin_result = Err("no exe".into());
+        assert!(matches!(
+            grow_fake(&mut fake, 2, &memory).0,
+            Grown::Failed(_)
+        ));
+        assert_eq!(lock(&memory).ask_count(fake.now()), Ask::Launch);
     }
 }

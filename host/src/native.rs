@@ -24,6 +24,8 @@ const IDLE_REFRESH: Duration = Duration::from_secs(1);
 pub struct Config {
     pub adapter: u32,
     pub output: u32,
+    /// `display::Output::id`, to find the display again after a driver reload.
+    pub display_id: String,
     pub fps: u32,
     pub bitrate_kbps: u32,
 }
@@ -84,7 +86,12 @@ fn run(
     stop: &AtomicBool,
     on_started: OnStarted,
 ) -> Result<(), String> {
-    let mut capture = Capture::new(config.adapter, config.output, config.fps)?;
+    let mut capture = Capture::new(
+        config.adapter,
+        config.output,
+        config.fps,
+        &config.display_id,
+    )?;
     say(format!("  capturing on {}", capture.adapter_name));
     let encoder = Encoder::new(
         &capture.device,
