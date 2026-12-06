@@ -115,9 +115,9 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
    `WdfRequestImpersonate`, opens the impersonated thread's token in the callback
    (`driver/src/caller.rs`) and reads the token's user SID once impersonation has ended. The
    INF allows it with `UmdfImpersonationLevel=Impersonation`, and the host's `CreateFile`
-   grants it (no `SECURITY_SQOS_PRESENT`); the driver tries identification level too, for a
-   handle that grants only that. Nothing comes from the request's bytes, so a caller can't
-   claim to be someone else. With that SID:
+   grants it (no `SECURITY_SQOS_PRESENT`). The driver asks for that level only and opens the
+   token as the client; a handle that grants less is refused. Nothing comes from the
+   request's bytes, so a caller can't claim to be someone else. With that SID:
    - a monitor records the user whose `IOCTL_ADD` made it, and every later verb on it
      (`QUERY_MONITOR`, `HEARTBEAT`, `CREATE_NAMED_RING`, `REMOVE`, `UPDATE_MODES`, the ring
      clears, `CLEAR_ALL`) must come from the same process *and* the same user. A request that
@@ -129,10 +129,9 @@ Driver (`Root\MttVDD`), so they can all be installed side by side.
      an administrator can take the frames with privileges whatever the DACL says.
    - a request whose user can't be read is refused with `STATUS_ACCESS_DENIED` (fail closed),
      and the driver log says why. Of the verbs Bredvid's host sends, no other answer has that
-     status. Only
-     `IOCTL_GET_INFO`, which tells nothing about anyone, answers without a user. The host
-     turns the refusal into "Bredvid's display driver refused the request: it couldn't
-     confirm which Windows user sent it".
+     status. Only `IOCTL_GET_INFO`, which tells nothing about anyone, answers without a user.
+     The host turns the refusal into "Bredvid's display driver refused the request: it
+     couldn't confirm which Windows user sent it".
 
    The heartbeat reap is unchanged: a host that stops sending loses its monitors after 10 s,
    and all of them when its last handle closes. Nothing on the wire changed, so the protocol

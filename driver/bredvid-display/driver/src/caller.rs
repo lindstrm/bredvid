@@ -24,52 +24,43 @@ use crate::worker::OwnedHandle;
 /// to log; the caller refuses the request then (fail closed), since there is no user to scope
 /// it to.
 ///
-/// Impersonation first, because then the token opens as the client, whose own token's DACL
-/// admits it. Identification second, for a client handle that grants only that: the token
-/// then opens as WUDFHost's own account (`OpenAsSelf`).
+/// Impersonation level only, the level Bredvid's host grants: the token then opens as the
+/// client, whose own token's DACL admits it. A client that grants less is refused.
+/// Identification level isn't tried: its token would have to be opened as WUDFHost's own
+/// LocalService account (`OpenAsSelf`), which a user token's default DACL doesn't list.
 pub fn user_sid(request: &Request) -> Result<String, NTSTATUS> {
-    let mut last = crate::STATUS_ACCESS_DENIED;
-    for level in [
-        _SECURITY_IMPERSONATION_LEVEL::SecurityImpersonation,
-        _SECURITY_IMPERSONATION_LEVEL::SecurityIdentification,
-    ] {
-        let mut token: Option<OwnedHandle> = None;
-        // SAFETY: `open_token` takes the context as `*mut Option<OwnedHandle>`, and `token`
-        // stays alive and unborrowed until the synchronous call has returned.
-        let st = unsafe {
-            request.impersonate(
-                level,
-                Some(open_token),
-                (&raw mut token).cast::<core::ffi::c_void>(),
-            )
-        };
-        match token {
-            Some(token) if st >= 0 => return token_user_sid(&token).ok_or(last),
-            _ if st < 0 => last = st,
-            _ => {}
-        }
+    let mut token: Option<OwnedHandle> = None;
+    // SAFETY: `open_token` takes the context as `*mut Option<OwnedHandle>`, and `token` stays
+    // alive and unborrowed until the synchronous call has returned.
+    let st = unsafe {
+        request.impersonate(
+            _SECURITY_IMPERSONATION_LEVEL::SecurityImpersonation,
+            Some(open_token),
+            (&raw mut token).cast::<core::ffi::c_void>(),
+        )
+    };
+    if st < 0 {
+        return Err(st);
     }
-    Err(last)
+    token
+        .as_ref()
+        .and_then(token_user_sid)
+        .ok_or(crate::STATUS_ACCESS_DENIED)
 }
 
-/// `EvtRequestImpersonate`: open the impersonated thread's token for `TOKEN_QUERY` and put it
-/// in the context's slot, nothing else. The framework allows no framework call here, and at
-/// identification level nothing that needs an access check as the client, so the token is
-/// tried as the client first and then as this process (`OpenAsSelf`).
+/// `EvtRequestImpersonate`: open the impersonated thread's token for `TOKEN_QUERY`, as the
+/// client (`OpenAsSelf = false`), and put it in the context's slot, nothing else. The
+/// framework allows no framework call here.
 unsafe extern "C" fn open_token(_request: WDFREQUEST, context: PVOID) {
     // SAFETY: `user_sid` passes a pointer to its live `Option<OwnedHandle>`, which nothing
     // else touches until `WdfRequestImpersonate` (and so this call) has returned.
     let slot = unsafe { &mut *context.cast::<Option<OwnedHandle>>() };
-    for as_self in [false, true] {
-        let mut token = HANDLE::default();
-        // SAFETY: the current-thread pseudo-handle needs no closing; `token` is a live
-        // out-parameter.
-        if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, as_self, &mut token) }.is_ok()
-        {
-            // SAFETY: the token handle just opened, which nothing else closes.
-            *slot = Some(unsafe { OwnedHandle::from_raw(token) });
-            return;
-        }
+    let mut token = HANDLE::default();
+    // SAFETY: the current-thread pseudo-handle needs no closing; `token` is a live
+    // out-parameter.
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, false, &mut token) }.is_ok() {
+        // SAFETY: the token handle just opened, which nothing else closes.
+        *slot = Some(unsafe { OwnedHandle::from_raw(token) });
     }
 }
 
