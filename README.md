@@ -33,7 +33,7 @@ Windows SmartScreen warns "Windows protected your PC" because Setup isn't code-s
 
 **Silent:** `bredvid-setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG=setup.log`; uninstall with `"C:\Program Files\Bredvid\unins000.exe" /VERYSILENT`. Setup always writes a log to `%TEMP%` ("Setup Log <date> #<n>.txt"); the driver step's own output is in it, on the lines that start with `driver:`.
 
-**Building it** (on Linux, no Windows needed): build the two Windows exes first (`host-ui/build-windows.sh` for `bredvid.exe`, and `bredvid-host.exe` for `x86_64-pc-windows-gnullvm`), then run `installer/build-installer.sh`. It downloads what `installer/deps.lock` pins (Android platform-tools, Inno Setup and portable Wine, and the display driver package, each checked against its sha256; the driver package is a zip of one GitHub Actions run of `driver.yml`, published as a pre-release asset so it downloads without signing in and doesn't expire like the run's artifact), sets up Wine with Inno Setup 6 under `/mnt/tank/toolchains/bredvid-installer` the first time, compiles `installer/bredvid.iss` and writes `installer/out/bredvid-setup-<version>.exe`. `deps.lock` says how to publish and pin a newer driver package; `--driver DIR` builds with an unzipped driver artifact instead. `--ui`, `--host` and `--version` override the other defaults; `--help` lists everything. The bundled programs' licenses are in `installer/THIRD-PARTY-NOTICES.txt`, which Setup installs next to Bredvid.
+**Building it** (on Linux, no Windows needed): build the two Windows exes first (`host-ui/build-windows.sh` for `bredvid.exe`, and `bredvid-host.exe` for `x86_64-pc-windows-gnullvm`), then run `installer/build-installer.sh`. It downloads what `installer/deps.lock` pins (Android platform-tools, Inno Setup and portable Wine, and the display driver package, each checked against its sha256; the driver package is a zip of one GitHub Actions run of `driver.yml`, published as a pre-release asset so it downloads without signing in and doesn't expire like the run's artifact), sets up Wine with Inno Setup 6 under `/mnt/tank/toolchains/bredvid-installer` the first time, compiles `installer/bredvid.iss` and writes `installer/out/bredvid-setup-<version>.exe`. `deps.lock` says how to publish and pin a newer driver package; `--driver DIR` builds with an unzipped driver artifact instead. `--ui`, `--host` and `--version` override the other defaults; `--help` lists everything. The bundled programs' licenses are in `installer/THIRD-PARTY-NOTICES.txt`, which Setup installs next to Bredvid along with Bredvid's own license (`LICENSE.txt`).
 
 ## The display driver
 
@@ -136,3 +136,9 @@ From `127.0.0.1` the probe counts as a USB device and pairs by itself. With `--t
 cargo run --example probe -- 192.168.1.10:7373 1280x800 120 out.h264 --device test --secret-file test.key               # the host prints a code
 cargo run --example probe -- 192.168.1.10:7373 1280x800 120 out.h264 --device test --secret-file test.key --code 482913 # pairs, then streams
 ```
+
+## License
+
+Bredvid is free software under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only): you may use, change and share it, and anything you distribute that is built from it must be GPL-3.0 too, with its source.
+
+The display driver in [`driver/`](driver/) is the exception: like the Rubylight driver it comes from, it is available under the MIT license or the Apache License 2.0, at your option ([`driver/NOTICE`](driver/NOTICE)). Mona Sans, the font in the tray app and the Android app, is under the SIL Open Font License 1.1.
