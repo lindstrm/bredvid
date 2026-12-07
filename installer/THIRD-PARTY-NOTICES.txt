@@ -11,10 +11,11 @@ Each keeps its own license, reproduced below.
                      adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll   Apache 2.0 and others
   4. Mona Sans, the window's font (built into bredvid.exe)       SIL OFL 1.1
 
-bredvid.exe and bredvid-host.exe are built from open-source Rust crates (among
-them Tauri, tao, wry, windows-rs and serde) under the MIT and/or Apache-2.0
-licenses; the full list is in the Cargo.lock files of the source repository,
-https://github.com/lindstrm/bredvid.
+bredvid.exe and bredvid-host.exe are Bredvid itself, free software under the
+GNU General Public License v3.0 only (LICENSE.txt next to this file). They are
+built from open-source Rust crates (among them Tauri, tao, wry, windows-rs and
+serde) under the MIT and/or Apache-2.0 licenses; the full list is in the
+Cargo.lock files of the source repository, https://github.com/lindstrm/bredvid.
 
 ==============================================================================
 1. Bredvid display driver

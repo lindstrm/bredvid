@@ -7,7 +7,8 @@
 ; One UAC prompt (PrivilegesRequired=admin), then:
 ;   - bredvid.exe (tray app), bredvid-host.exe (console host, for diagnostics),
 ;     adb.exe + AdbWinApi.dll + AdbWinUsbApi.dll next to them (the host looks
-;     for adb next to its exe first), THIRD-PARTY-NOTICES.txt and licenses\.
+;     for adb next to its exe first), LICENSE.txt (Bredvid's own, GPL-3.0),
+;     THIRD-PARTY-NOTICES.txt and licenses\.
 ;   - {app}\driver: Bredvid's display driver package (bredvid_display.inf/.dll/
 ;     .cat, unsigned), install-local.ps1 and nefconc.exe, from the zip of a
 ;     GitHub Actions run of .github/workflows/driver.yml that a pre-release
@@ -104,6 +105,7 @@ Source: "{#BuildDir}\app\bredvid-host.exe"; DestDir: "{app}"; Flags: ignoreversi
 Source: "{#BuildDir}\app\adb.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\app\AdbWinApi.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\app\AdbWinUsbApi.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "{#BuildDir}\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "{#BuildDir}\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion recursesubdirs
