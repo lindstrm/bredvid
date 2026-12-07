@@ -136,3 +136,9 @@ From `127.0.0.1` the probe counts as a USB device and pairs by itself. With `--t
 cargo run --example probe -- 192.168.1.10:7373 1280x800 120 out.h264 --device test --secret-file test.key               # the host prints a code
 cargo run --example probe -- 192.168.1.10:7373 1280x800 120 out.h264 --device test --secret-file test.key --code 482913 # pairs, then streams
 ```
+
+## License
+
+Bredvid is free software under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-only): you may use, change and share it, and anything you distribute that is built from it must be GPL-3.0 too, with its source.
+
+The display driver in [`driver/`](driver/) is the exception: like the Rubylight driver it comes from, it is available under the MIT license or the Apache License 2.0, at your option ([`driver/NOTICE`](driver/NOTICE)). Mona Sans, the font in the tray app and the Android app, is under the SIL Open Font License 1.1.
